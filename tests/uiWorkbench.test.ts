@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, createElement, StrictMode } from 'react';
+import { act, createElement, StrictMode, useState } from 'react';
 import { createRequire } from 'node:module';
 import { createRoot } from 'react-dom/client';
 import * as THREE from 'three';
@@ -10,15 +10,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { CompletionContext } from '@codemirror/autocomplete';
 import { EditorSelection, EditorState, Transaction } from '@codemirror/state';
 import type { TransactionSpec } from '@codemirror/state';
-import { keymap } from '@codemirror/view';
-import type { EditorView } from '@codemirror/view';
+import { EditorView, keymap, type ViewUpdate } from '@codemirror/view';
+import { undo, undoDepth } from '@codemirror/commands';
 import App from '../src/App';
 import { ErrorBoundary, installWindowFaultHandlers, sanitizeFaultText } from '../src/components/ErrorBoundary';
-import { applyRuleKeymap, PARTICLE_COMPLETIONS, particleCompletions, syncEditorValue } from '../src/components/CodeEditor';
-import { API_EXAMPLES, GROUP_COLORS, NEW_RULE_CODE } from '../src/components/RuleWorkbench';
+import { CodeEditor, dslCompletions, DSL_COMPLETIONS, dslHighlighting, applyRuleKeymap, PARTICLE_COMPLETIONS, particleCompletions, syncEditorValue } from '../src/components/CodeEditor';
+import { API_EXAMPLES, DSL_API_EXAMPLES, GROUP_COLORS, NEW_RULE_CODE, NEW_COLOR_RULE_CODE, NEW_DSL_RULE_CODE, NEW_DSL_COLOR_RULE_CODE } from '../src/components/RuleWorkbench';
 import { SampleHistory, MetricsPanel } from '../src/components/MetricsPanel';
 import { RuleWorkbench } from '../src/components/RuleWorkbench';
 import { defaultWorkspace, parseWorkspace, randomSubset, readWorkspace, sanitizeRuleName, WORKSPACE_KEY } from '../src/workspace';
+import type { RuleLanguage, RuleSpec } from '../src/engine/types';
+import { DslRuleCompiler } from '../src/rules/dslCompiler';
 import { JsRuleCompiler } from '../src/rules/jsCompiler';
 import { PRESETS } from '../src/presets/presets';
 import { ParticleStore } from '../src/engine/particleStore';
@@ -321,6 +323,13 @@ describe('server-renderable UI shell', () => {
       expect(drawer.textContent).toContain('统一 Y 轴向上 / 2D 自动锁定 Z = 0 / 分组掩码 G0=1 G1=2 G2=4 G3=8');
       expect([...drawer.querySelectorAll('dt')].map(node => node.textContent)).toEqual(PARTICLE_COMPLETIONS.map(item => item.label));
       for (const node of drawer.querySelectorAll('dd')) expect(node.textContent).toMatch(/[\u4e00-\u9fff]/u);
+      const dslTab = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === '[DSL 语法]')!;
+      await act(() => dslTab.click());
+      expect(dslTab.getAttribute('aria-selected')).toBe('true');
+      expect(drawer.querySelector('pre')!.textContent).toBe(DSL_API_EXAMPLES);
+      expect([...drawer.querySelectorAll('dt')].map(node => node.textContent)).toEqual(DSL_COMPLETIONS.map(item => item.label));
+      await act(() => [...drawer.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === '[JS 接口]')!.click());
+      expect(drawer.querySelector('pre')!.textContent).toBe(API_EXAMPLES);
       for (const [label, callback] of [['[+ 新增运动规则]', add], ['[随机抽选 15%]', random], ['[清空选择]', clear]] as const) {
         const button = [...container.querySelectorAll('button')].find(node => node.textContent === label)!;
         await act(() => button.click());
@@ -585,6 +594,202 @@ describe('headless StrictMode canvas lifecycle', () => {
       await act(() => root.render(createElement(StrictMode, null, createElement(ViewportCanvas,
         { snapshot: null, dim: 2, bounds: defaultWorkspace().config.bounds, onBoxSelect: vi.fn() }))));
       expect(container.querySelector('[role="status"]')!.textContent).toBe('[WebGL 不可用] 请检查浏览器硬件加速设置');
+    } finally { await act(() => root.unmount()); window.close(); }
+  });
+});
+
+
+function editorTestDom() {
+  const dom = faultTestDom();
+  Object.assign(dom.window, { requestAnimationFrame: vi.fn(() => 1), cancelAnimationFrame: vi.fn() });
+  for (const name of ['MutationObserver', 'Node', 'Text', 'HTMLElement', 'Window', 'DOMRect'] as const) {
+    vi.stubGlobal(name, dom.window[name]);
+  }
+  vi.stubGlobal('getComputedStyle', dom.window.getComputedStyle.bind(dom.window));
+  return dom;
+}
+
+describe('EmergenceDSL editor experience', () => {
+  it.each(['nb.', 'nb.mean_', 'n.', 'n.mem[', 'param', 'let nb = nea'])('completes only the matching DSL context in %s', doc => {
+    const result = dslCompletions(new CompletionContext(EditorState.create({ doc }), doc.length, false))!;
+    expect(result).not.toBeNull();
+    const token = doc.slice(doc.lastIndexOf(' ') + 1);
+    expect(result.from).toBe(doc.length - token.length);
+    expect(result.validFor.test(token)).toBe(true);
+    const prefix = token.startsWith('nb.') ? 'nb.' : token.startsWith('n.') ? 'n.' : null;
+    expect(result.options.every(item => prefix ? item.label.startsWith(prefix) : !item.label.includes('.'))).toBe(true);
+    if (token === 'param') expect(result.options.find(item => item.label === 'param')!.apply).toBe('param gain = 1.2 [0 .. 5 : 0.05]');
+    if (prefix) expect(result.options.map(item => item.label)).toEqual(DSL_COMPLETIONS.filter(item => item.label.startsWith(prefix)).map(item => item.label));
+  });
+
+  it('does not complete in comments or unknown members but supports explicit empty completion', () => {
+    for (const doc of [' ', '# param', '// nearest', '/* pos\nnb.', 'custom.']) {
+      expect(dslCompletions(new CompletionContext(EditorState.create({ doc }), doc.length, false))).toBeNull();
+    }
+    const result = dslCompletions(new CompletionContext(EditorState.create(), 0, true))!;
+    expect(result.from).toBe(0);
+    for (const label of ['param', 'for n in nb', 'nearest', 'within', 'force', 'vel_delta', 'mem[0]', 'G7', 'ALL', 'cross']) {
+      expect(result.options.some(item => item.label === label)).toBe(true);
+    }
+    expect(new Set(DSL_COMPLETIONS.map(item => item.label)).size).toBe(DSL_COMPLETIONS.length);
+  });
+
+  it.each([NEW_DSL_RULE_CODE, NEW_DSL_COLOR_RULE_CODE, DSL_API_EXAMPLES])('compiles each ASCII DSL starter and showcase', code => {
+    expect(code).toMatch(/^[\x00-\x7F]+$/);
+    expect(new DslRuleCompiler().compile(code)).toMatchObject({ ok: true, transpiledJs: expect.any(String) });
+  });
+
+  it('decorates DSL comments, keywords, outputs, functions, numbers and range punctuation and refreshes edits', () => {
+    const { container, window } = editorTestDom();
+    const doc = '# param hidden\n// accel hidden\n/* nearest\nwithin hidden */\nparam gain = 1.2 [0 .. 5 : 0.05]\nlet nb = nearest(8, 90)\naccel += vec(0, -9.8, 0)';
+    const view = new EditorView({ parent: container, doc, extensions: [dslHighlighting] });
+    try {
+      const texts = (kind: string) => [...container.querySelectorAll(`.cm-dsl-${kind}`)].map(node => node.textContent).join(' ');
+      expect(texts('comment')).toContain('# param hidden');
+      expect(texts('comment')).toContain('// accel hidden');
+      expect(texts('comment')).toContain('within hidden */');
+      expect(texts('keyword')).toBe('param let');
+      expect(texts('builtin')).toBe('accel');
+      expect(texts('fn')).toBe('nearest vec');
+      expect(texts('number')).toContain('[ 0 .. 5 : 0.05 ]');
+      expect(texts('number')).toContain('1.2');
+      view.dispatch({ changes: { from: 0, to: doc.length, insert: '/* accel\nparam' } });
+      expect(texts('keyword')).toBe('');
+      expect(texts('comment')).toContain('param');
+      view.dispatch({ changes: { from: view.state.doc.length, insert: ' */\ncolor = rgb(255, 0, 0)' } });
+      expect(texts('builtin')).toBe('color');
+      expect(texts('fn')).toBe('rgb');
+      const plugin = view.plugin(dslHighlighting)!;
+      expect(plugin.decorations.size).toBeGreaterThan(0);
+      plugin.decorations.between(0, view.state.doc.length, (from, to) => {
+        expect(view.visibleRanges.some(range => from >= range.from && to <= range.to)).toBe(true);
+      });
+    } finally { view.destroy(); window.close(); }
+  });
+
+  it('rebuilds visible-range decorations when scrolling into and out of a multiline comment', () => {
+    const { container, window } = editorTestDom();
+    const doc = '/*\n' + 'param accel nearest\n'.repeat(200) + '*/\nparam gain = 1';
+    const view = new EditorView({ parent: container, doc, extensions: [dslHighlighting] });
+    try {
+      const plugin = view.plugin(dslHighlighting)!;
+      const range = { from: view.state.doc.line(151).from, to: view.state.doc.line(153).to };
+      const viewport = vi.spyOn(view, 'visibleRanges', 'get').mockReturnValue([range]);
+      plugin.update({ view, docChanged: false, viewportChanged: true } as ViewUpdate);
+      const marks: { from: number; to: number; class: string }[] = [];
+      plugin.decorations.between(0, doc.length, (from, to, mark) => { marks.push({ from, to, class: mark.spec.class }); });
+      expect(marks).toEqual([{ ...range, class: 'cm-dsl-comment' }]);
+      viewport.mockReturnValue([{ from: doc.lastIndexOf('param'), to: doc.length }]);
+      plugin.update({ view, docChanged: false, viewportChanged: true } as ViewUpdate);
+      const classes: string[] = [];
+      plugin.decorations.between(0, doc.length, (_from, _to, mark) => { classes.push(mark.spec.class); });
+      expect(classes).toEqual(['cm-dsl-keyword', 'cm-dsl-number']);
+      viewport.mockRestore();
+    } finally { view.destroy(); window.close(); }
+  });
+
+  it('reconfigures a mounted CodeEditor without replacing DOM, selection, callbacks or undo history', async () => {
+    const { container, window } = editorTestDom();
+    const root = createRoot(container);
+    const onChange = vi.fn(), onApply = vi.fn();
+    const render = (language: RuleLanguage) => root.render(createElement(CodeEditor, { value: 'accel += vec(0, 1, 0)', language, onChange, onApply }));
+    try {
+      await act(() => render('js'));
+      const dom = container.querySelector<HTMLElement>('.cm-editor')!;
+      const view = EditorView.findFromDOM(dom)!;
+      await act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: '\n# note' }, selection: { anchor: 2 } }));
+      expect(undoDepth(view.state)).toBe(1);
+      await act(() => render('dsl'));
+      expect(container.querySelector('.cm-editor')).toBe(dom);
+      expect(EditorView.findFromDOM(dom)).toBe(view);
+      expect(view.state.selection.main.head).toBe(2);
+      expect(undoDepth(view.state)).toBe(1);
+      expect(container.querySelector('.cm-dsl-builtin')!.textContent).toBe('accel');
+      expect(view.plugin(dslHighlighting)).not.toBeNull();
+      await act(() => render('js'));
+      expect(view.plugin(dslHighlighting)).toBeNull();
+      expect(container.querySelector('.cm-dsl-builtin')).toBeNull();
+      await act(() => { undo(view); });
+      expect(view.state.doc.toString()).toBe('accel += vec(0, 1, 0)');
+      expect(onChange).toHaveBeenCalledTimes(2);
+      const apply = view.state.facet(keymap).flat().find(binding => binding.key === 'Mod-Enter')!;
+      expect(apply.run!(view)).toBe(true);
+      expect(onApply).toHaveBeenCalledOnce();
+    } finally { await act(() => root.unmount()); window.close(); }
+  });
+});
+
+describe('DSL rule card integration', () => {
+  it.each([[NEW_RULE_CODE, NEW_DSL_RULE_CODE], [NEW_COLOR_RULE_CODE, NEW_DSL_COLOR_RULE_CODE]])('swaps only untouched default templates and previews scalarized JS', async (js, dsl) => {
+    const { container, window } = editorTestDom();
+    const root = createRoot(container);
+    let current: RuleSpec = { ...defaultWorkspace().rules[0], language: 'js', code: js, paramValues: { gain: 2 } };
+    function Harness() {
+      const [rule, setRule] = useState(current);
+      current = rule;
+      return createElement(RuleWorkbench, { rules: [rule], count: 100, selectedCount: 0, diagnostics: {}, paramSpecs: {},
+        onChangeRule: (_id, patch) => setRule(previous => ({ ...previous, ...patch })), onAddRule: vi.fn(), onDeleteRule: vi.fn(),
+        onUpdateParams: vi.fn(), onRandomSelection: vi.fn(), onClearSelection: vi.fn() });
+    }
+    const click = async (label: string) => { await act(() => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === label)!.click()); };
+    try {
+      await act(() => root.render(createElement(Harness)));
+      const editorDom = container.querySelector<HTMLElement>('.cm-editor')!;
+      await click('[DSL 规则]');
+      expect(current).toMatchObject({ language: 'dsl', code: dsl, paramValues: {} });
+      expect(container.querySelector('.cm-editor')).toBe(editorDom);
+      const view = EditorView.findFromDOM(editorDom)!;
+      expect(view.state.doc.toString()).toBe(dsl);
+      expect(view.plugin(dslHighlighting)).not.toBeNull();
+      await click('[查看编译 JS]');
+      expect(container.querySelector('.compiled-preview pre')!.textContent).toBe(new DslRuleCompiler().compile(dsl).transpiledJs);
+      await act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'let =' } }));
+      expect(container.querySelector('.compiled-preview [role="alert"]')!.textContent).toContain('[DSL');
+      expect(current.code).toBe(dsl);
+      await act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'accel.y += -5' } }));
+      expect(container.querySelector('.compiled-preview pre')!.textContent).toBe(new DslRuleCompiler().compile('accel.y += -5').transpiledJs);
+      expect(current.code).toBe(dsl);
+      await act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: dsl } }));
+      await click('[JS 规则]');
+      expect(current).toMatchObject({ language: 'js', code: js });
+      expect(view.state.doc.toString()).toBe(js);
+      expect(container.querySelector('.compiled-preview')).toBeNull();
+      expect(container.querySelector('.cm-editor')).toBe(editorDom);
+    } finally { await act(() => root.unmount()); window.close(); }
+  });
+
+  it.each(['js', 'dsl'] as const)('preserves modified saved source and unapplied drafts when switching from %s', async language => {
+    const { container, window } = editorTestDom();
+    const root = createRoot(container);
+    const original = language === 'js' ? NEW_RULE_CODE : NEW_DSL_RULE_CODE;
+    let current: RuleSpec = { ...defaultWorkspace().rules[0], language, code: original, paramValues: { gain: 2 } };
+    const changes = vi.fn();
+    function Harness() {
+      const [rule, setRule] = useState(current);
+      current = rule;
+      return createElement(RuleWorkbench, { rules: [rule], count: 100, selectedCount: 0, diagnostics: {}, paramSpecs: {},
+        onChangeRule: (_id, patch) => { changes(patch); setRule(previous => ({ ...previous, ...patch })); }, onAddRule: vi.fn(), onDeleteRule: vi.fn(),
+        onUpdateParams: vi.fn(), onRandomSelection: vi.fn(), onClearSelection: vi.fn() });
+    }
+    const click = async (label: string) => { await act(() => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === label)!.click()); };
+    try {
+      await act(() => root.render(createElement(Harness)));
+      const editorDom = container.querySelector<HTMLElement>('.cm-editor')!;
+      const view = EditorView.findFromDOM(editorDom)!;
+      const modified = original + '\n// Custom draft';
+      await act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: '\n// Custom draft' } }));
+      await click(language === 'js' ? '[DSL 规则]' : '[JS 规则]');
+      expect(changes).toHaveBeenLastCalledWith({ language: language === 'js' ? 'dsl' : 'js' });
+      expect(current.code).toBe(original);
+      expect(current.paramValues).toEqual({ gain: 2 });
+      expect(view.state.doc.toString()).toBe(modified);
+      await click(language === 'js' ? '[JS 规则]' : '[DSL 规则]');
+      await click('[应用规则 / Ctrl+Enter]');
+      expect(current.code).toBe(modified);
+      await click(language === 'js' ? '[DSL 规则]' : '[JS 规则]');
+      expect(current.code).toBe(modified);
+      expect(view.state.doc.toString()).toBe(modified);
+      expect(container.querySelector('.cm-editor')).toBe(editorDom);
     } finally { await act(() => root.unmount()); window.close(); }
   });
 });

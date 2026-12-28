@@ -162,3 +162,14 @@ input[type='range']::-moz-range-thumb { width: 8px; height: 12px; border: 1px so
 .file-warning { width: 100%; color: #fda4af; }
 .color-bounds { color: #7dd3fc; }
 @media (max-width: 900px) { .right-sidebar { width: 100%; } }
+
+/* EmergenceDSL token colors remain independent of the JavaScript language theme */
+.cm-dsl-comment { color: #64748b; font-style: italic; }
+.cm-dsl-keyword { color: #c084fc; }
+.cm-dsl-builtin { color: #38bdf8; }
+.cm-dsl-fn { color: #6ee7b7; }
+.cm-dsl-number { color: #fbbf24; }
+.compiled-preview { margin-top: 8px; }
+.compiled-preview pre { max-height: 280px; overflow: auto; padding: 10px; background: #0b1120; border: 1px solid #334155; border-radius: 6px; font: 11px/1.6 Consolas, monospace; white-space: pre; }
+.api-reference [role="tablist"] { margin-bottom: 10px; }
+.api-reference [aria-selected="true"] { color: #38bdf8; border-color: #38bdf8; }

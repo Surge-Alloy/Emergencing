@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "dsl-vortex-galaxy",
+  "name": "[DSL] 星璇吸积盘与轨道共振",
+  "summary": "三维叉积切向旋涡场 / 向心引力与局部邻域凝聚 / HSL 速率色相渲染",
+  "config": {
+    "seed": 108,
+    "spawnLayout": "random",
+    "ticksPerSecond": 60,
+    "cellSize": 50,
+    "count": 1800,
+    "boundary": "bounce",
+    "damping": 0.06,
+    "initialSpeed": 62,
+    "maxSpeed": 170,
+    "colorMode": "rule",
+    "groups": [
+      {
+        "name": "G0 主群",
+        "color": "#38bdf8",
+        "ratio": 100
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "galaxy-dsl-motion",
+      "name": "旋涡 / 引力轨道与邻域压力 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "# Cross-product orbit field with a flattened 3D disk\nparam orbit = 112 [20 .. 180 : 1]\nparam gravity = 55 [0 .. 160 : 1]\nparam disk_flat = 1.6 [0 .. 5 : 0.05]\nparam pressure = 95 [0 .. 240 : 1]\nparam cohesion = 0.32 [0 .. 2 : 0.01]\nparam resonance = 13 [0 .. 40 : 1]\nlet r_vec = pos - vec(0, 0, 0)\nlet r = len(r_vec)\nlet radial = norm(r_vec)\nlet tangent = norm(cross(vec(0, 0, 1), norm(r_vec)))\nlet cruise = orbit * sqrt(r / (r + 55))\nalign(tangent * cruise, 1.4, 110)\naccel -= radial * gravity * r / (r + 40)\nlet arm_wave = sin(3 * atan2(pos.y, pos.x) + r * 0.025 - time * 0.65)\naccel += radial * arm_wave * resonance\nif dim == 3 {\n  accel.z += -pos.z * disk_flat - vel.z * 0.8\n}\nlet nb = within(24, 24)\nfor n in nb {\n  accel -= n.dir * (1 - n.dist / 24) * pressure / max(1, sqrt(nb.count))\n}\nlet local = nearest(8, 85)\nif local.count > 0 {\n  steer(local.mean_pos, cohesion, 28)\n}",
+      "paramValues": {}
+    },
+    {
+      "id": "galaxy-dsl-color",
+      "name": "颜色 / 轨道半径与速率色相 [全部]",
+      "kind": "color",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "# Orbital radius and speed control HSL and scale\nparam span = 350 [80 .. 800 : 5]\nlet r = clamp(len(pos) / span, 0, 1)\nlet v = clamp(speed / 170, 0, 1)\ncolor = hsl(285 - 220 * r + 65 * v, 0.82, 0.42 + 0.22 * v)\nscale = 0.6 + 0.55 * (1 - r) + 0.2 * v",
+      "paramValues": {}
+    }
+  ]
+}

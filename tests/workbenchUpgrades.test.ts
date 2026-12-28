@@ -8,7 +8,7 @@ import { DEFAULT_GROUPS, GROUP_PALETTE } from '../src/engine/types';
 import { GroupPanel } from '../src/components/GroupPanel';
 import { TopBar } from '../src/components/TopBar';
 import { MetricsPanel } from '../src/components/MetricsPanel';
-import { RuleWorkbench } from '../src/components/RuleWorkbench';
+import { RuleWorkbench, NEW_DSL_RULE_CODE, NEW_DSL_COLOR_RULE_CODE } from '../src/components/RuleWorkbench';
 import { defaultWorkspace, parseWorkspace, WORKSPACE_KEY } from '../src/workspace';
 import { parseRuleGroupFile, serializeRuleGroupFile } from '../src/presets/ruleGroupFile';
 import { SimulationWorld } from '../src/engine/world';
@@ -123,6 +123,34 @@ describe('new workbench controls', () => {
 });
 
 describe('application import, export and paused display round trips', () => {
+  it('creates usable DSL motion and color rules through the actual App while paused', async () => {
+    const w = defaultWorkspace(); w.config.count = 12; saved.set(WORKSPACE_KEY, JSON.stringify(w));
+    await act(() => root.render(createElement(App)));
+    await click('[暂停]');
+    const frame = () => host.querySelector<HTMLElement>('[data-testid="live-frame"]')!;
+    const before = frame().dataset.positions;
+    const toggleLastRule = async () => {
+      const card = [...host.querySelectorAll('.rule-card')].at(-1)!;
+      await act(() => [...card.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === '[DSL 规则]')!.click());
+      return card;
+    };
+    await click('[+ 新增运动规则]');
+    await toggleLastRule();
+    expect(parseWorkspace(saved.get(WORKSPACE_KEY)!)!.rules.at(-1)).toMatchObject({ language: 'dsl', code: NEW_DSL_RULE_CODE, kind: 'motion' });
+    await click('[+ 新增颜色规则]');
+    const card = await toggleLastRule();
+    expect(parseWorkspace(saved.get(WORKSPACE_KEY)!)!.rules.at(-1)).toMatchObject({ language: 'dsl', code: NEW_DSL_COLOR_RULE_CODE, kind: 'color' });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(frame().dataset.positions).toBe(before);
+    expect(frame().dataset.tick).toBe('0');
+    expect(button('[规则着色]').getAttribute('aria-pressed')).toBe('true');
+    await act(() => [...card.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === '[查看编译 JS]')!.click());
+    expect(card.querySelector('.compiled-preview pre')!.textContent).toContain('p.setRgb');
+    await click('[单步]');
+    expect(frame().dataset.tick).toBe('1');
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('keeps physics paused while updating display params and live groups, and exports the current rule group', async () => {
     const w = defaultWorkspace(); w.config.count = 12; saved.set(WORKSPACE_KEY, JSON.stringify(w));
     await act(() => root.render(createElement(App))); await click('[暂停]'); await click('[+ 新增颜色规则]');
@@ -159,7 +187,7 @@ describe('application import, export and paused display round trips', () => {
     expect(button('[运行]')).toBeDefined(); expect(host.textContent).toContain('自定义生命网格');
     await importRaw(raw); expect(parseWorkspace(saved.get(WORKSPACE_KEY)!)!.customPresets).toHaveLength(2);
     await act(() => root.unmount()); root = createRoot(host); await act(() => root.render(createElement(App)));
-    expect(host.querySelectorAll('[aria-label="预设方案"] option')).toHaveLength(8);
+    expect(host.querySelectorAll('[aria-label="预设方案"] option')).toHaveLength(11);
     expect(host.querySelector<HTMLElement>('[data-testid="live-frame"]')!.dataset.count).toBe('729');
   });
 });

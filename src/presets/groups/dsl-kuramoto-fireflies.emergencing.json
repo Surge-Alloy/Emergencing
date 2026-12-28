@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "dsl-kuramoto-fireflies",
+  "name": "[DSL] Kuramoto 耦合萤火虫同步波",
+  "summary": "局部相位正弦耦合自同步 / 涌现行波与螺旋闪烁簇 / 2D 与 3D 通用",
+  "config": {
+    "seed": 108,
+    "spawnLayout": "random",
+    "ticksPerSecond": 60,
+    "cellSize": 50,
+    "count": 1600,
+    "boundary": "wrap",
+    "damping": 0.25,
+    "initialSpeed": 12,
+    "maxSpeed": 45,
+    "colorMode": "rule",
+    "groups": [
+      {
+        "name": "G0 主群",
+        "color": "#38bdf8",
+        "ratio": 100
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "fireflies-dsl-phase",
+      "name": "相位 / 局部耦合同步与温和聚集 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "# Kuramoto phases read one shared snapshot per motion pass\nparam radius = 78 [20 .. 180 : 1]\nparam omega = 2.4 [0.2 .. 6 : 0.05]\nparam coupling = 1.8 [0 .. 6 : 0.05]\nparam clustering = 0.16 [0 .. 1 : 0.01]\nlet theta = mem[0]\nif tick == 0 {\n  theta = rand() * 6.28318530718\n}\nlet nb = within(radius, 32)\nlet phase_sum = 0\nlet drift = vec(0, 0, 0)\nfor n in nb {\n  let delta = n.mem[0] - theta\n  phase_sum += sin(delta)\n  drift += n.offset * max(0, cos(delta))\n  if n.dist < 16 {\n    accel -= n.dir * (1 - n.dist / 16) * 20\n  }\n}\nlet mean_phase = phase_sum / max(1, nb.count)\nlet natural = omega + 0.12 * sin(id * 1.618)\nmem[0] = (theta + natural * dt + coupling * mean_phase * dt) % 6.28318530718\naccel += limit(drift / max(1, nb.count) * clustering, 12)\ndamp(0.08)",
+      "paramValues": {}
+    },
+    {
+      "id": "fireflies-dsl-color",
+      "name": "颜色 / 相位闪烁与同步光波 [全部]",
+      "kind": "color",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "# Cubic flash pulses reveal synchronized phase waves\nlet pulse = pow(0.5 + 0.5 * sin(mem[0]), 3)\ncolor = hsl(75 + 70 * pulse, 0.65 + 0.3 * pulse, 0.08 + 0.68 * pulse)\nscale = 0.65 + 0.85 * pulse",
+      "paramValues": {}
+    }
+  ]
+}

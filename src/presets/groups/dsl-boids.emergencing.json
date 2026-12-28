@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "id": "dsl-boids",
+  "name": "[DSL] 向量版鸟群 Boids 三律",
+  "summary": "EmergenceDSL 原生向量运算符编写 / 分离 对齐 聚合 与质心距离染色",
+  "config": {
+    "seed": 108,
+    "spawnLayout": "random",
+    "ticksPerSecond": 60,
+    "cellSize": 50,
+    "count": 1400,
+    "boundary": "wrap",
+    "damping": 0.015,
+    "initialSpeed": 72,
+    "maxSpeed": 135,
+    "colorMode": "rule",
+    "groups": [
+      {
+        "name": "G0 主群",
+        "color": "#38bdf8",
+        "ratio": 100
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "boids-dsl-sep",
+      "name": "分离 / 向量近距排斥 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "# Native vector separation\nparam radius = 22 [6 .. 60 : 1]\nparam gain = 155 [0 .. 400 : 5]\nlet nb = within(radius, 24)\nfor n in nb {\n  if n.dist > 0.001 {\n    let w = (1 - n.dist / radius) * gain / max(1, sqrt(nb.count))\n    accel -= n.dir * w\n  }\n}",
+      "paramValues": {}
+    },
+    {
+      "id": "boids-dsl-align",
+      "name": "对齐 / 邻居平均航向巡航 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "# Alignment at a tunable cruise speed\nparam radius = 58 [15 .. 150 : 1]\nparam cruise = 88 [25 .. 170 : 1]\nparam gain = 3.4 [0 .. 10 : 0.1]\nlet nb = nearest(14, radius)\nif nb.count > 0 {\n  if len(nb.mean_vel) > 0.5 {\n    align(norm(nb.mean_vel) * cruise, gain, 110)\n  }\n} else if speed > 0.1 {\n  align(norm(vel) * cruise, 1.2, 45)\n}",
+      "paramValues": {}
+    },
+    {
+      "id": "boids-dsl-coh",
+      "name": "聚合 / 靠拢局部质心 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "# Cohesion in either dimension\nparam radius = 82 [20 .. 180 : 1]\nparam gain = 1.35 [0 .. 6 : 0.05]\nlet nb = nearest(14, radius)\nif nb.count > 0 {\n  steer(nb.mean_pos, gain, 62)\n}",
+      "paramValues": {}
+    },
+    {
+      "id": "boids-dsl-color",
+      "name": "颜色 / 全局质心距离渐变 [全部]",
+      "kind": "color",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "# Warm core and cool outer flock\nparam span = 260 [40 .. 600 : 5]\nlet t = clamp(dist(pos, center) / span, 0, 1)\ncolor = rgb(255 * (1 - 0.72 * t), 215 * (1 - 0.55 * t) + 125 * (1 - abs(2 * t - 1)), 85 + 170 * t)\nscale = 0.7 + 0.5 * (1 - t)",
+      "paramValues": {}
+    }
+  ]
+}

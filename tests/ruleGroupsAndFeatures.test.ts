@@ -37,9 +37,9 @@ function mooreIds(id: number, side: number, dim: 2 | 3): number[] {
 
 describe('standalone built-in rule group files', () => {
   const directory = resolve(import.meta.dirname, '../src/presets/groups');
-  it('ships exactly six schema-v1 files and starts with the four independent Boids rules', () => {
+  it('ships exactly nine schema-v1 files and starts with the four independent Boids rules', () => {
     expect(readdirSync(directory).sort()).toEqual(PRESETS.map(p => `${p.id}.emergencing.json`).sort());
-    expect(PRESETS).toHaveLength(6);
+    expect(PRESETS).toHaveLength(9);
     expect(defaultWorkspace().presetId).toBe('boids-flocking');
     expect(defaultWorkspace().config).toMatchObject({ count: 1400, seed: 108, colorMode: 'rule', spawnLayout: 'random', ticksPerSecond: 60 });
     expect(PRESETS[0].name).toBe('经典鸟群 Boids 三律');

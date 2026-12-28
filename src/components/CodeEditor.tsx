@@ -1,17 +1,19 @@
 import { useEffect, useRef } from 'react';
-import { EditorView, keymap } from '@codemirror/view';
-import { EditorSelection, EditorState, Prec, Transaction } from '@codemirror/state';
+import { Decoration, EditorView, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { Compartment, EditorSelection, EditorState, Prec, Transaction, type Range } from '@codemirror/state';
 import { basicSetup } from 'codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { autocompletion } from '@codemirror/autocomplete';
 import type { Completion, CompletionContext } from '@codemirror/autocomplete';
+import type { RuleLanguage } from '../engine/types';
 
 export interface CodeEditorProps {
   value: string;
   onChange: (next: string) => void;
   onApply: () => void;
   height?: number;
+  language?: RuleLanguage;
 }
 const properties = (prefix: string, names: string[], detail: string): Completion[] =>
   names.map(name => ({ label: `${prefix}.${name}`, type: 'property', detail }));
@@ -54,6 +56,90 @@ export function particleCompletions(context: CompletionContext) {
   return { from: word?.from ?? context.pos, options: PARTICLE_COMPLETIONS, validFor: /^(?:(?:p|ctx|nb)\.)?\w*$/ };
 }
 
+const dslKeywords = new Set('param let if else for in and or not break continue true false'.split(' '));
+const dslBuiltins = new Set('accel force vel_delta color scale mem pos vel center mean_vel bounds dt time tick dim count pitch speed mass group selected id half_w half_h half_d G0 G1 G2 G3 G4 G5 G6 G7 ALL'.split(' '));
+const dslFunctions = new Set('nearest within steer align repel damp vec rgb color01 hsl len len_sq dist norm limit dot cross lerp clamp smoothstep group_center rand abs sqrt sin cos tan atan2 min max floor ceil round pow exp hypot'.split(' '));
+
+// Scan from the document start so block comments remain correct after scrolling
+function dslTokens(source: string) {
+  return source.matchAll(/#[^\r\n]*|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|(?:\d+(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|\.\.|[\[\]:]/g);
+}
+function isDslComment(token: string) { return token.startsWith('#') || token.startsWith('//') || token.startsWith('/*'); }
+function highlightDsl(view: EditorView): DecorationSet {
+  const marks: Range<Decoration>[] = [];
+  const source = view.state.doc.toString();
+  const end = view.visibleRanges.at(-1)?.to ?? 0;
+  for (const token of dslTokens(source)) {
+    const from = token.index, to = from + token[0].length;
+    if (from >= end) break;
+    const text = token[0];
+    const kind = isDslComment(text) ? 'comment' : dslKeywords.has(text) ? 'keyword' :
+      dslBuiltins.has(text) ? 'builtin' : dslFunctions.has(text) ? 'fn' : /^[\d.\[\]:]/.test(text) ? 'number' : null;
+    if (!kind) continue;
+    for (const range of view.visibleRanges) {
+      if (from < range.to && to > range.from) {
+        marks.push(Decoration.mark({ class: `cm-dsl-${kind}` }).range(Math.max(from, range.from), Math.min(to, range.to)));
+      }
+    }
+  }
+  return Decoration.set(marks, true);
+}
+export const dslHighlighting = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = highlightDsl(view); }
+  update(update: ViewUpdate) {
+    if (update.docChanged || update.viewportChanged) this.decorations = highlightDsl(update.view);
+  }
+}, { decorations: plugin => plugin.decorations });
+
+export const DSL_COMPLETIONS: Completion[] = [
+  { label: 'param', type: 'keyword', detail: '声明实时参数与范围步长', apply: 'param gain = 1.2 [0 .. 5 : 0.05]' },
+  { label: 'let', type: 'keyword', detail: '声明局部标量或向量', apply: 'let nb = nearest(8, 90)' },
+  { label: 'for n in nb', type: 'keyword', detail: '同步遍历邻居快照', apply: 'for n in nb {\n  \n}' },
+  ...Object.entries({
+    nearest: '查询最近邻居 (k, radius = 120, mask = ALL)', within: '查询半径邻居 (radius, max_count = 48, mask = ALL)',
+    steer: '趋向目标位置 (target, gain = 1, max_accel = 80)', align: '对齐目标速度 (velocity, gain = 1, max_accel = 80)',
+    repel: '远离目标排斥 (target, strength = 50, min_dist = 2)', damp: '添加速度阻尼 (rate)',
+    accel: '累加加速度向量', force: '累加按质量换算的力', vel_delta: '累加速度增量',
+    color: '写入 RGB 或 HSL 显示颜色', scale: '设置显示倍率 / 范围 0.08 到 3', 'mem[0]': '读写同步持久记忆 / 槽位 0 到 3',
+    pos: '只读位置向量', vel: '只读速度向量', speed: '只读速率', mass: '只读质量', group: '分组编号 0 到 7',
+    selected: '是否已选中', id: '只读粒子 ID', center: '全局质心向量', mean_vel: '全局平均速度向量', group_center: '查询分组质心 (group_id)',
+    bounds: '边界半尺寸向量', pitch: '网格格距', dt: '固定积分步长', time: '累计仿真时间', tick: '当前步数', dim: '当前维度 2 或 3', count: '粒子总数',
+    half_w: '横向边界半尺寸', half_h: '纵向边界半尺寸', half_d: '深度边界半尺寸',
+    vec: '构造向量 (x, y, z = 0)', rgb: '构造 0 到 255 的 RGB 颜色', color01: '构造归一化 RGB 颜色', hsl: '构造 HSL 颜色 / 色相单位为度',
+    dist: '两向量间距离', len: '向量长度', len_sq: '向量长度平方', norm: '向量归一化', limit: '限制向量长度 (v, max_len)',
+    dot: '向量点积', cross: '向量叉积', lerp: '标量或向量线性插值', clamp: '数值钳制 (value, min, max)',
+    smoothstep: '平滑插值 (edge0, edge1, value)', rand: '确定性随机数 / 范围 [0, 1)',
+    abs: '绝对值', sqrt: '非负平方根', sin: '正弦 / 弧度', cos: '余弦 / 弧度', tan: '正切 / 弧度', atan2: '双参数反正切 (y, x)',
+    min: '两数最小值', max: '两数最大值', floor: '向下取整', ceil: '向上取整', round: '四舍五入', pow: '幂运算', exp: '自然指数', hypot: '二至三分量长度',
+  }).map(([label, detail]) => ({ label, detail, type: dslFunctions.has(label) ? 'function' : 'variable' })),
+  ...Array.from({ length: 8 }, (_, i) => ({ label: `G${i}`, type: 'constant', detail: `G${i} 分组位掩码` })),
+  { label: 'ALL', type: 'constant', detail: '全部分组位掩码 255' },
+  ...properties('nb', ['count', 'mean_pos', 'mean_vel', 'separation'], '邻居集数量 / 均值向量 / 分离向量'),
+  ...properties('n', ['dist', 'dir', 'pos', 'vel', 'offset', 'group', 'id', 'mem[0]'], '当前邻居只读快照 / 记忆槽位 0 到 3'),
+];
+
+export function dslCompletions(context: CompletionContext) {
+  const source = context.state.doc.toString();
+  for (const token of dslTokens(source)) {
+    if (token.index >= context.pos) break;
+    if (isDslComment(token[0]) && token.index + token[0].length >= context.pos &&
+      !(token[0].startsWith('/*') && token[0].endsWith('*/') && token.index + token[0].length === context.pos)) return null;
+  }
+  const word = context.matchBefore(/(?:[A-Za-z_]\w*\.)?\w*(?:\[\d*\]?)?/);
+  if ((!word || word.from === word.to) && !context.explicit) return null;
+  const member = word?.text.match(/^([A-Za-z_]\w*)\./)?.[1];
+  const options = member ? DSL_COMPLETIONS.filter(item => /[.]/.test(item.label) && item.label.split(/[.]/)[0] === member) :
+    DSL_COMPLETIONS.filter(item => !/[.]/.test(item.label));
+  if (!options.length) return null;
+  return { from: word?.from ?? context.pos, options, validFor: /^(?:[A-Za-z_]\w*\.)?\w*(?:\[\d*\]?)?$/ };
+}
+
+export function ruleLanguageExtensions(language: RuleLanguage) {
+  return language === 'dsl' ? [dslHighlighting, autocompletion({ override: [dslCompletions] })] :
+    [javascript(), autocompletion({ override: [particleCompletions] })];
+}
+
 export function applyRuleKeymap(onApply: () => void) {
   return Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => { onApply(); return true; } }]));
 }
@@ -66,7 +152,10 @@ export function syncEditorValue(view: EditorView, value: string): void {
     annotations: Transaction.addToHistory.of(false) });
 }
 
-export function CodeEditor({ value, onChange, onApply, height = 220 }: CodeEditorProps) {
+export function CodeEditor({ value, onChange, onApply, height = 220, language = 'js' }: CodeEditorProps) {
+  const languageCompartment = useRef(new Compartment());
+  const languageRef = useRef(language);
+  languageRef.current = language;
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const callbacks = useRef({ onChange, onApply });
@@ -81,7 +170,7 @@ export function CodeEditor({ value, onChange, onApply, height = 220 }: CodeEdito
     parent.replaceChildren();
     const view = new EditorView({
       parent, doc: valueRef.current,
-      extensions: [basicSetup, javascript(), oneDark,
+      extensions: [basicSetup, languageCompartment.current.of(ruleLanguageExtensions(languageRef.current)), oneDark,
         EditorState.phrases.of({
           'Completions': '代码补全', 'Find': '查找', 'Replace': '替换', 'next': '下一个', 'previous': '上一个',
           'all': '全部匹配', 'match case': '区分大小写', 'regexp': '正则表达式', 'by word': '完整单词',
@@ -92,7 +181,6 @@ export function CodeEditor({ value, onChange, onApply, height = 220 }: CodeEdito
           'Fold line': '折叠代码行', 'Unfold line': '展开代码行', 'to': '至', 'folded code': '已折叠代码',
           'unfold': '展开代码', 'Folded lines': '已折叠行', 'Unfolded lines': '已展开行',
         }),
-        autocompletion({ override: [particleCompletions] }),
         applyRuleKeymap(() => callbacks.current.onApply()),
         EditorView.updateListener.of(update => {
           if (update.docChanged && !syncing.current) callbacks.current.onChange(update.state.doc.toString());
@@ -114,6 +202,10 @@ export function CodeEditor({ value, onChange, onApply, height = 220 }: CodeEdito
       syncEditorValue(view, value);
     } finally { syncing.current = false; }
   }, [value]);
+
+  useEffect(() => {
+    editor.current?.dispatch({ effects: languageCompartment.current.reconfigure(ruleLanguageExtensions(language)) });
+  }, [language]);
 
   return <div className="code-editor" ref={host} style={{ height }} />;
 }

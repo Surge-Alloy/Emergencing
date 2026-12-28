@@ -9,7 +9,7 @@ Emergencing 是运行在浏览器中的 2D / 3D 粒子涌现分析器，用局�
 - 统一 Y 轴向上，2D 严格锁定 Z = 0，切换 3D 时以确定性微扰展开深度
 - 均匀空间哈希网格构建复杂度为 O(N)，双缓冲快照避免粒子遍历顺序偏差
 - 规则编辑、接口补全、Ctrl+Enter 应用、实时参数滑块无需重编译
-- 内置经典鸟群三律、双遍 SPH 流体、康威生命游戏、八邻域聚合、粒子生命、捕食者与猎物六套规则群
+- 内置经典鸟群三律、双遍 SPH 流体、康威生命游戏、八邻域聚合、粒子生命、捕食者与猎物六套 JS 规则群，以及向量鸟群、星璇吸积盘、耦合萤火虫三套纯 DSL 规则群
 - 中文界面与中文说明，规则源码、注释、模板、API 标识符和参数键始终保持 7 位 ASCII
 - 本地自动保存配置与规则，存储不可用时仍可在当前会话运行
 
@@ -126,7 +126,7 @@ npm run build
 
 `[导入规则群]` 校验文件后加入自定义预设并立即载入，重复 ID 自动改名，不覆盖原有预设
 
-六套内置规则群均以真实文件保存在 `src/presets/groups/*.emergencing.json`，由 `src/presets/presets.ts` 使用 `parseRuleGroupFile` 载入校验，与用户导入导出使用完全相同的格式
+九套内置规则群均以真实文件保存在 `src/presets/groups/*.emergencing.json`，由 `src/presets/presets.ts` 使用 `parseRuleGroupFile` 载入校验，与用户导入导出使用完全相同的格式
 
 格式为 `schemaVersion: 1`，包含 `id`、中文展示 `name` / `summary`、`config` 与 `rules`，规则可标记 `kind: 'motion' | 'color'`
 
@@ -351,6 +351,7 @@ src/
     types.ts
     registry.ts
     jsCompiler.ts
+    dslCompiler.ts
   engine/
     particleStore.ts
     spatialGrid.ts
@@ -367,9 +368,9 @@ README.md
 ```
 
 - `components/` 提供顶部控制栏、场域、规则工作台、代码编辑器与指标面板
-- `presets/groups/` 保存六套可独立导入的规则群 JSON，中文展示信息与纯 ASCII 规则正文共用导入导出协议
+- `presets/groups/` 保存九套可独立导入的规则群 JSON，中文展示信息与纯 ASCII 规则正文共用导入导出协议
 - `workspace.ts` 校验并持久化工作区，中文名称和 ASCII 规则分别验证
-- `rules/` 提供语言无关编译协议、注册表、JavaScript 编译与运行时 API
+- `rules/` 提供语言无关编译协议、注册表、JavaScript / EmergenceDSL 编译与运行时 API
 - `engine/` 实现粒子存储、空间索引、同步双缓冲积分和指标统计
 - `worker/` 负责消息协议、后台演化、超时恢复与主线程回退
 - `tests/` 覆盖规则编译、坐标契约、空间查询、工作线程恢复、界面行为与中文排版合规
@@ -378,7 +379,7 @@ README.md
 
 `RuleCompilerPlugin` 通过 `language: 'js' | 'dsl'` 区分编译器，`compile(source)` 返回可执行规则、`RuleParamSpec[]` 与诊断，运行函数统一使用 `p` / `ctx` / `param`
 
-当前 `RuleCompilerRegistry` 同时注册 `JsRuleCompiler` 与 `DslRuleCompiler`，通过 `[JS 规则]` / `[DSL 规则]` 选择语言，切换语言不会自动翻译现有代码
+当前 `RuleCompilerRegistry` 同时注册 `JsRuleCompiler` 与 `DslRuleCompiler`，通过 `[JS 规则]` / `[DSL 规则]` 选择语言，切换语言仅自动替换未修改的默认运动与颜色模板，已编辑的代码和草稿保持原文，不自动翻译
 
 DSL 先检查 7-bit ASCII，再进行词法分析和静态类型检查，向量表达式展开为标量局部变量，不分配临时向量对象，编译结果的 `transpiledJs` 可用于检查生成的 JavaScript
 
@@ -402,3 +403,202 @@ if nb.count > 0 {
 插件继续通过 `RuleCompilerPlugin` 与注册表的 `register()` 扩展，可复用仿真引擎、作用范围、参数热调、界面状态与工作线程协议，无需改写积分逻辑
 
 新增语言同样应保持 ASCII 源码约束，输出兼容的可执行函数与参数规格，并补充编译、错误定位、同步行为和 UI 测试
+
+
+## EmergenceDSL 专属向量规则语言手册
+
+### 编辑体验与三套纯 DSL 规则群
+
+在规则卡点击 `[DSL 规则]`，CodeMirror 6 即时切换语法高亮与补全，不重建编辑器，不清空撤销历史或选区
+
+- 注释为灰蓝斜体，关键字为紫色，环境与输出符号为青色，函数为浅绿，数字与参数范围为琥珀色
+- 输入 `param` 可补全参数声明，输入 `nb.` 查看邻居聚合，输入 `n.` 查看循环内邻居字段
+- `[JS 规则]` 与 `[DSL 规则]` 双向切换时，仅原样默认模板自动换成对应语言的运动或颜色模板，并重置模板参数覆盖值
+- 修改过的规则或未应用草稿始终保留，切换语言后应自行检查语法并按 `Ctrl+Enter` 应用
+- `[查看编译 JS]` 只编译当前草稿，显示标量化 JavaScript 或带源代码行号的中文错误，不应用规则也不改变运行状态
+- `[接口速查]` 中通过 `[JS 接口]` / `[DSL 语法]` 查阅各自的示例和补全表
+
+新增三套规则群的每条规则均为原生 DSL，不嵌入 JavaScript
+
+| 规则群 | 配置与观察重点 |
+| --- | --- |
+| `[DSL] 向量版鸟群 Boids 三律` | 1400 粒子 / 单组 / 环面边界 / 分离、对齐、聚合独立启停 / 质心距离 RGB 染色 |
+| `[DSL] 星璇吸积盘与轨道共振` | 1800 粒子 / 弹性边界 / 叉积切向场、中心引力与局部压力 / 3D 向 XY 盘面收缩 / 轨道半径和速率 HSL 染色 |
+| `[DSL] Kuramoto 耦合萤火虫同步波` | 1600 粒子 / 环面边界 / 局部正弦相位耦合与同相聚集 / 三次闪光脉冲呈现同步波 |
+
+### param 声明与局部变量
+
+参数在顶层声明，格式为 `param key = default [min .. max : step]`，参数键必须是 ASCII 标识符，默认值、上下界与步长必须为有限数字常量
+
+`param` 自动生成实时滑块，参数不可赋值，滑块变动无需重编译，同名参数在不同规则之间互不干扰
+
+范围和步长均可省略，省略范围时上下界至少覆盖 -100 到 100，省略步长时由范围推导，建议显式声明完整规格以便复现实验
+
+`let name = expression` 自动推导 `num` / `vec3` / `bool` 等类型，可在当前作用域重新赋同类型值，花括号创建局部作用域，禁止覆盖内置符号
+
+```dsl
+# Declarative sliders and a typed local variable
+param radius = 90 [20 .. 200 : 1]
+param gain = 1.2 [0 .. 5 : 0.05]
+let nb = nearest(8, radius)
+if nb.count > 0 {
+  steer(nb.mean_pos, gain, 65)
+}
+```
+
+使用换行或分号分隔语句，`#`、`//` 与 `/* ... */` 为注释，注释同样只允许 ASCII
+
+### vec3 运算符重载与条件控制
+
+`vec(x, y, z = 0)` 构造向量，`pos` / `vel` 等符号已是向量，不需要 JS 的链式方法
+
+| 表达式 | 语义 |
+| --- | --- |
+| `a + b` / `a - b` | 两向量逐分量加减 |
+| `a * b` | 两向量逐分量乘法，不是点积 |
+| `v * k` / `k * v` / `v / k` | 标量缩放或除法 |
+| `-v` | 向量取反 |
+| `v.x` / `v.y` / `v.z` | 读取分量，局部向量分量也可赋值 |
+| `v += u` / `v -= u` / `v *= k` / `v /= k` | 更新局部向量，输出目标另有限制 |
+| `a < b` / `a <= b` / `a == b` / `a != b` | 标量比较，得到布尔值 |
+| `and` / `or` / `not` | 布尔逻辑，支持短路，不隐式把数值转为布尔 |
+| `condition ? yes : no` | 同类型数值、向量、布尔或颜色分支 |
+
+`if condition { ... } else { ... }` 支持嵌套，`for i in 0 .. 8 { ... }` 遍历整数半开区间，`break` / `continue` 仅用于循环内部
+
+数值与向量除法遇到零或非有限除数时返回零，每次粒子调用共享 50000 次循环预算，向量在编译时展开为标量局部变量，避免临时向量堆分配
+
+### 粒子与全局只读符号
+
+| 符号 | 类型与含义 |
+| --- | --- |
+| `pos` / `vel` | 当前位置 / 当前速度 `vec3` 快照 |
+| `x` / `y` / `z` / `vx` / `vy` / `vz` | 位置与速度标量分量 |
+| `speed` / `mass` / `id` / `group` | 速率 / 质量 / 粒子 ID / 分组编号 0 到 7 |
+| `selected` | 是否已选中，布尔值 |
+| `center` / `mean_vel` | 全局质心 / 平均速度向量 |
+| `group_center(group_id)` | 分组质心，参数为编号而不是位掩码，空组返回全局质心 |
+| `bounds` | 边界半尺寸向量，X / Y / Z 对应半宽 / 半高 / 半深 |
+| `half_w` / `half_h` / `half_d` | 边界半尺寸标量 |
+| `dt` / `time` / `tick` | 固定积分步长 / 累计仿真时间 / 当前步数 |
+| `dim` / `count` / `pitch` | 维度 / 粒子总数 / 网格格距 |
+| `G0` 到 `G7` / `ALL` | 分组位掩码 1 到 128 / 全部 255，可用 `G0 | G2` 组合 |
+
+JS 与 DSL 使用同一个同步引擎，两种维度都为 Y 轴向上，2D 会锁定所有 Z 分量为 0，3D 激活完整体积
+
+### accel / force / color / scale / mem[i] 输出
+
+| 写法 | 效果与限制 |
+| --- | --- |
+| `accel += v` / `accel -= v` / `accel = v` | 累加加速度，等号也是加入本步累加器，不清除其他规则贡献 |
+| `force += v` / `force -= v` | 累加力，积分前按质量换算 |
+| `vel_delta += v` / `vel_delta -= v` | 累加下一步速度改变量 |
+| `accel.y += k` / `force.x -= k` | 单分量累加，向量输出分量仅允许 `+=` / `-=` |
+| `color = rgb(r, g, b)` | 0 到 255 的 RGB，自动钳制 |
+| `color = color01(r, g, b)` | 0 到 1 的 RGB |
+| `color = hsl(h, s, l)` | 色相单位为度，饱和度与亮度为 0 到 1 |
+| `scale = k` | 视觉倍率钳制为 0.08 到 3，不改变物理邻域 |
+| `mem[i]` / `mem[i] = k` / `mem[i] += k` | 读取或写入 0 到 3 号持久标量槽位，也支持 `-=` / `*=` |
+
+除 `mem[i]` 外的输出只可写入，不可读取，不能把 `accel` 当作普通局部变量使用
+
+同一规则的所有粒子读取同一份记忆快照，写入直到整条运动规则执行结束才统一提交，后续 JS 或 DSL 运动规则及颜色规则可读取提交后的值
+
+`kind: 'color'` 规则在暂停时也执行，仅显示 `color` 与 `scale` 输出，不修改运动和持久记忆，适合独立的闪烁、密度或相位可视化
+
+### nearest / within 与 for n in nb 循环
+
+| 查询或字段 | 含义 |
+| --- | --- |
+| `nearest(k, radius = 120, mask = ALL)` | 查询半径内最近 k 个邻居，不含自身 |
+| `within(radius, max_count = 48, mask = ALL)` | 查询半径内至多 max_count 个邻居，不含自身 |
+| `nb.count` | 本次返回邻居数，可能为 0 |
+| `nb.mean_pos` / `nb.mean_vel` | 邻居平均位置 / 平均速度向量 |
+| `nb.separation` / `nb.separation(comfort)` | 距离平方加权的分离向量，可指定舒适距离 |
+| `n.dist` / `n.dir` / `n.offset` | 邻居距离 / 指向邻居单位向量 / 相对位移 |
+| `n.pos` / `n.vel` | 邻居位置 / 速度向量 |
+| `n.id` / `n.group` / `n.mem[i]` | 邻居 ID / 分组编号 / 只读持久记忆 |
+
+`nb` 与 `n` 为普通局部变量名，查询使用空间哈希并按当前边界规则处理距离，环面位置与方向采用最小镜像，不必手动展开边界
+
+```dsl
+# Native vector flocking and memory
+param radius = 80 [20 .. 180 : 1]
+param gain = 1.2 [0 .. 5 : 0.05]
+let nb = nearest(12, radius, ALL)
+if nb.count > 0 {
+  steer(nb.mean_pos, gain, 65)
+  align(norm(nb.mean_vel) * 70, 2, 80)
+}
+let close = within(22, 24)
+for n in close {
+  let w = max(0, 1 - n.dist / 22)
+  accel -= n.dir * w * 60
+}
+force += vec(0, -0.5, 0) * mass
+mem[0] = mem[0] + dt
+let t = clamp(dist(pos, center) / 250, 0, 1)
+color = rgb(255 * t, 185 * (1 - t), 255 * (1 - t))
+scale = 0.65 + 0.75 * t
+```
+
+上例可整体编译运行，实际项目建议把最后三行显示计算放入独立颜色规则，以便暂停调色
+
+### 内置数学与向量函数表
+
+| 函数 | 含义与参数 |
+| --- | --- |
+| `steer(target, gain = 1, max_accel = 80)` | 趋向目标位置，限制加速度 |
+| `align(velocity, gain = 1, max_accel = 80)` | 对齐目标速度，限制加速度 |
+| `repel(target, strength = 50, min_dist = 2)` | 距离平方衰减排斥 |
+| `damp(rate)` | 添加与速度相反的加速度 |
+| `vec(x, y, z = 0)` | 构造三维向量 |
+| `len(v)` / `len_sq(v)` / `dist(a, b)` | 长度 / 长度平方 / 向量间距离 |
+| `norm(v)` / `limit(v, max_len)` | 安全归一化 / 限制长度，零向量保持零 |
+| `dot(a, b)` / `cross(a, b)` | 点积标量 / 三维叉积向量 |
+| `lerp(a, b, t)` | 标量或向量线性插值，两端类型必须相同 |
+| `clamp(value, min, max)` | 标量范围钳制 |
+| `smoothstep(edge0, edge1, value)` | 钳制后的三次平滑插值 |
+| `abs(x)` / `sqrt(x)` | 绝对值 / 平方根，非正数平方根为零 |
+| `sin(x)` / `cos(x)` / `tan(x)` | 三角函数，角度单位为弧度 |
+| `atan2(y, x)` | 双参数反正切，结果为弧度 |
+| `min(a, b)` / `max(a, b)` | 两数极值 |
+| `floor(x)` / `ceil(x)` / `round(x)` | 向下取整 / 向上取整 / 四舍五入 |
+| `pow(x, y)` / `exp(x)` / `hypot(x, y, z)` | 幂 / 自然指数 / 二至三分量长度 |
+| `rand()` | 确定性随机数，范围为 [0, 1) |
+
+### 完整相位耦合与独立颜色示例
+
+第一条选择 `[运动规则]`，局部相位平均由 `sin` 耦合计算，`cos` 加权位移使同相粒子温和靠拢
+
+```dsl
+# Kuramoto phase coupling and phase-selective clustering
+param radius = 78 [20 .. 180 : 1]
+param omega = 2.4 [0.2 .. 6 : 0.05]
+param coupling = 1.8 [0 .. 6 : 0.05]
+let theta = mem[0]
+if tick == 0 {
+  theta = rand() * 6.28318530718
+}
+let nb = within(radius, 32)
+let phase_sum = 0
+let drift = vec(0, 0, 0)
+for n in nb {
+  let delta = n.mem[0] - theta
+  phase_sum += sin(delta)
+  drift += n.offset * max(0, cos(delta))
+}
+mem[0] = (theta + omega * dt + coupling * phase_sum / max(1, nb.count) * dt) % 6.28318530718
+accel += limit(drift / max(1, nb.count) * 0.16, 12)
+```
+
+第二条选择 `[颜色规则]` 并启用 `[规则着色]`，读取运动规则提交后的相位，不改变相位本身
+
+```dsl
+# Synchronized flash pulses from committed memory
+let pulse = pow(0.5 + 0.5 * sin(mem[0]), 3)
+color = hsl(75 + 70 * pulse, 0.65 + 0.3 * pulse, 0.08 + 0.68 * pulse)
+scale = 0.65 + 0.85 * pulse
+```
+
+遇到编译错误时先用 `[查看编译 JS]` 检查当前草稿，依据中文错误类别与行号修正，预览成功不代表草稿已经应用

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { DEFAULT_GROUPS, GROUP_PALETTE, type GroupSpec, type RuleKind, type RuleParamSpec, type RuleScope, type RuleSpec } from '../engine/types';
+import { DEFAULT_GROUPS, GROUP_PALETTE, type GroupSpec, type RuleKind, type RuleLanguage, type RuleParamSpec, type RuleScope, type RuleSpec } from '../engine/types';
 import { ErrorBoundary } from './ErrorBoundary';
-import { CodeEditor, PARTICLE_COMPLETIONS } from './CodeEditor';
+import { CodeEditor, DSL_COMPLETIONS, PARTICLE_COMPLETIONS } from './CodeEditor';
+import { DslRuleCompiler } from '../rules/dslCompiler';
 import { formatValue } from '../format';
 import { sanitizeRuleName } from '../workspace';
 
@@ -38,6 +39,39 @@ p.setColor(0.2, 0.7, 1);
 p.setRgb(56, 189, 248);
 p.setHsl(200, 0.8, 0.6);
 p.setScale(1);`;
+export const NEW_DSL_RULE_CODE = `# EmergenceDSL motion rule
+param radius = 90 [20 .. 200 : 1]
+param gain = 1.2 [0 .. 5 : 0.05]
+let nb = nearest(8, radius)
+if nb.count > 0 {
+  steer(nb.mean_pos, gain, 65)
+}`;
+export const NEW_DSL_COLOR_RULE_CODE = `# EmergenceDSL RGB display rule
+param span = 250 [20 .. 800 : 5]
+let t = clamp(dist(pos, center) / span, 0, 1)
+color = rgb(255 * t, 185 * (1 - t), 255 * (1 - t))
+scale = 0.65 + 0.75 * t`;
+export const DSL_API_EXAMPLES = `# Read-only snapshot / synchronous vector outputs
+param radius = 90 [20 .. 200 : 1]
+param gain = 1.2 [0 .. 5 : 0.05]
+let nb = nearest(8, radius, ALL)
+if nb.count > 0 {
+  steer(nb.mean_pos, gain, 65)
+  align(norm(nb.mean_vel) * 60, gain, 80)
+}
+for n in nb {
+  accel += -n.dir * max(0, 1 - n.dist / 24) * 40
+}
+let close = within(24, 32, G0 | G1)
+accel += close.separation * 20
+force += vec(0, -9.8, 0) * mass
+vel_delta += vec(0, 0, 0)
+damp(0.1)
+mem[0] = mem[0] + dt
+let t = clamp(dist(pos, center) / 250, 0, 1)
+color = rgb(255 * t, 185 * (1 - t), 255 * (1 - t))
+scale = 0.65 + 0.75 * t`;
+
 export const GROUP_COLORS = GROUP_PALETTE;
 
 export interface RuleWorkbenchProps {
@@ -59,6 +93,10 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
   rule: RuleSpec; count: number; groups: GroupSpec[]; diagnostic?: string; specs: RuleParamSpec[];
 } & Pick<RuleWorkbenchProps, 'onChangeRule' | 'onDeleteRule' | 'onUpdateParams'>) {
   const [draft, setDraft] = useState(rule.code);
+  const [showCompiled, setShowCompiled] = useState(false);
+  const previewId = useId();
+  const compiled = useMemo(() => showCompiled && rule.language === 'dsl' ? new DslRuleCompiler().compile(draft) : null,
+    [draft, rule.language, showCompiled]);
   const draftRef = useRef(draft);
   const lastCode = useRef(rule.code);
   useEffect(() => {
@@ -67,6 +105,16 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
   }, [rule.code]);
   const change = (next: string) => { draftRef.current = next; setDraft(next); };
   const apply = () => onChangeRule(rule.id, { code: draftRef.current });
+  const switchLanguage = (language: RuleLanguage) => {
+    if (language === rule.language) return;
+    const templates = language === 'dsl' ? [[NEW_RULE_CODE, NEW_DSL_RULE_CODE], [NEW_COLOR_RULE_CODE, NEW_DSL_COLOR_RULE_CODE]] :
+      [[NEW_DSL_RULE_CODE, NEW_RULE_CODE], [NEW_DSL_COLOR_RULE_CODE, NEW_COLOR_RULE_CODE]];
+    const replacement = templates.find(([source]) => source === draftRef.current)?.[1];
+    if (replacement !== undefined) {
+      change(replacement);
+      onChangeRule(rule.id, { language, code: replacement, paramValues: {} });
+    } else onChangeRule(rule.id, { language });
+  };
   const scope = (patch: Partial<RuleScope>) => onChangeRule(rule.id, { scope: { ...rule.scope, ...patch } });
   const clampId = (value: string) => Math.max(0, Math.min(Math.max(0, count - 1), Math.trunc(Number(value) || 0)));
   return <article className={`rule-card ${rule.enabled ? '' : 'rule-disabled'}`} aria-label={`规则 ${rule.name}`}>
@@ -81,8 +129,8 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
       <button aria-label="切换规则类型" onClick={() => onChangeRule(rule.id, { kind: rule.kind === 'color' ? 'motion' : 'color' })}>
         {rule.kind === 'color' ? '[颜色规则]' : '[运动规则]'}</button>
       <div className="button-group" aria-label="规则语言">
-        <button aria-pressed={rule.language === 'js'} onClick={() => onChangeRule(rule.id, { language: 'js' })}>[JS 规则]</button>
-        <button aria-pressed={rule.language === 'dsl'} onClick={() => onChangeRule(rule.id, { language: 'dsl' })}>[DSL 规则]</button>
+        <button aria-pressed={rule.language === 'js'} onClick={() => switchLanguage('js')}>[JS 规则]</button>
+        <button aria-pressed={rule.language === 'dsl'} onClick={() => switchLanguage('dsl')}>[DSL 规则]</button>
       </div>
       <span className={draft !== rule.code ? 'badge dirty' : 'badge saved'}>{draft !== rule.code ? '[待应用修改]' : '[已生效]'}</span>
     </div>
@@ -102,8 +150,15 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
           value={rule.scope.rangeEnd} onChange={event => { const end = clampId(event.target.value); scope({ rangeEnd: end, rangeStart: Math.min(end, rule.scope.rangeStart) }); }} /></label>
       </div>}
     </div>
-    <ErrorBoundary label="编辑器"><CodeEditor value={draft} onChange={change} onApply={apply} /></ErrorBoundary>
+    <ErrorBoundary label="编辑器"><CodeEditor language={rule.language} value={draft} onChange={change} onApply={apply} /></ErrorBoundary>
     <button className="apply-button" onClick={apply}>[应用规则 / Ctrl+Enter]</button>
+    {rule.language === 'dsl' && <div className="compiled-preview">
+      <button aria-expanded={showCompiled} aria-controls={previewId} onClick={() => setShowCompiled(value => !value)}>[查看编译 JS]</button>
+      {showCompiled && compiled && <section id={previewId} aria-label="编译 JS 预览">
+        <div className="hint">当前草稿编译结果 / 仅供查看 / 不应用规则</div>
+        {compiled.ok ? <pre tabIndex={0}>{compiled.transpiledJs}</pre> : <div className="diagnostic" role="alert">{compiled.error}</div>}
+      </section>}
+    </div>}
     {diagnostic && <div className="diagnostic" role="alert">{diagnostic}</div>}
     {specs.length > 0 && <section className="parameters" aria-label="实时规则参数">
       <div className="section-label">实时参数滑块 / 免重编译热调</div>
@@ -122,16 +177,23 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
 
 export function RuleWorkbench(props: RuleWorkbenchProps) {
   const [showApi, setShowApi] = useState(false);
+  const [apiLanguage, setApiLanguage] = useState<RuleLanguage>('js');
   return <aside className="workbench" aria-label="规则工作台">
     <div className="workbench-header"><h2>[规则栈]</h2><span className="muted">{props.rules.length} 条规则</span>
       <button onClick={() => props.onAddRule('motion')}>[+ 新增运动规则]</button>
       <button onClick={() => props.onAddRule('color')}>[+ 新增颜色规则]</button>
       <button aria-expanded={showApi} aria-controls="api-reference" onClick={() => setShowApi(value => !value)}>[接口速查]</button></div>
     {showApi && <section className="api-reference" id="api-reference" aria-label="粒子规则接口">
-      <h3>[JS 规则接口] 只读快照输入 / 同步累加输出 | 代码保持纯英文免切输入法</h3>
-      <pre>{API_EXAMPLES}</pre>
+      <div className="button-group" role="tablist" aria-label="接口语言">
+        <button role="tab" id="api-js-tab" aria-selected={apiLanguage === 'js'} aria-controls="api-content" onClick={() => setApiLanguage('js')}>[JS 接口]</button>
+        <button role="tab" id="api-dsl-tab" aria-selected={apiLanguage === 'dsl'} aria-controls="api-content" onClick={() => setApiLanguage('dsl')}>[DSL 语法]</button>
+      </div>
+      <div id="api-content" role="tabpanel" aria-labelledby={apiLanguage === 'js' ? 'api-js-tab' : 'api-dsl-tab'}>
+      <h3>{apiLanguage === 'js' ? '[JS 规则接口]' : '[DSL 语法]'} 只读快照输入 / 同步累加输出 | 代码保持纯英文免切输入法</h3>
+      <pre>{apiLanguage === 'js' ? API_EXAMPLES : DSL_API_EXAMPLES}</pre>
       <div className="hint">统一 Y 轴向上 / 2D 自动锁定 Z = 0 / 分组掩码 G0=1 G1=2 G2=4 G3=8 G4=16 G5=32 G6=64 G7=128</div>
-      <dl>{PARTICLE_COMPLETIONS.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.detail}</dd></div>)}</dl>
+      <dl>{(apiLanguage === 'js' ? PARTICLE_COMPLETIONS : DSL_COMPLETIONS).map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.detail}</dd></div>)}</dl>
+      </div>
     </section>}
     <section className="selection-helper" aria-label="粒子选择工具">
       <output>当前已选子集: {props.selectedCount}</output>

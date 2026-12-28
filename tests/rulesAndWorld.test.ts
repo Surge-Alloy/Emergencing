@@ -101,12 +101,12 @@ describe('compiler diagnostics and preset smoke tests', () => {
   });
   for (const dim of [2, 3] as const) {
     it.each(PRESETS)(`runs $id for 20 finite steps in ${dim}D`, preset => {
-      expect(PRESETS).toHaveLength(6);
+      expect(PRESETS).toHaveLength(9);
       for (const r of preset.rules) {
         expect(r.code).toMatch(/^[\x00-\x7F]+$/);
         expect(r.id).toMatch(/^[\x00-\x7F]+$/);
         expect(r.name).toMatch(/[\u4e00-\u9fff]/u);
-        expect(compiler.compile(r.code).ok).toBe(true);
+        expect(createDefaultCompilerRegistry().compile(r.language, r.code).ok).toBe(true);
       }
       expect(preset.name + preset.summary).not.toMatch(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]|\.$/);
       const w = new SimulationWorld({ ...preset.config, dim });
@@ -116,6 +116,7 @@ describe('compiler diagnostics and preset smoke tests', () => {
       expect(Array.from(frame.positions).every(Number.isFinite)).toBe(true);
       expect(Object.values(frame.metrics).every(Number.isFinite)).toBe(true);
       expect(Array.from(frame.colors).every(v => v >= 0 && v <= 1)).toBe(true);
+      expect(frame.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
       if (dim === 2) for (let i = 0; i < w.store.count; i++) expect(w.store.posZ[i]).toBe(0);
     });
   }

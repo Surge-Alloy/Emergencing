@@ -2,12 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import ts from 'typescript';
-import { NEW_RULE_CODE, API_EXAMPLES } from '../src/components/RuleWorkbench';
-import { PARTICLE_COMPLETIONS } from '../src/components/CodeEditor';
+import { NEW_RULE_CODE, NEW_COLOR_RULE_CODE, NEW_DSL_RULE_CODE, NEW_DSL_COLOR_RULE_CODE, API_EXAMPLES, DSL_API_EXAMPLES } from '../src/components/RuleWorkbench';
+import { DSL_COMPLETIONS, PARTICLE_COMPLETIONS } from '../src/components/CodeEditor';
 import { JsRuleCompiler } from '../src/rules/jsCompiler';
 import { DslRuleCompiler } from '../src/rules/dslCompiler';
 import { PRESETS } from '../src/presets/presets';
 import { parseRuleGroupFile } from '../src/presets/ruleGroupFile';
+import { createDefaultCompilerRegistry } from '../src/rules/registry';
 import { SimClient } from '../src/worker/simClient';
 
 const root = resolve(import.meta.dirname, '..');
@@ -77,7 +78,7 @@ describe('UI copy compliance', () => {
       for (const rule of group.rules) {
         expect(rule.code).toMatch(/^[\x00-\x7F]+$/);
         expect(Object.keys(rule.paramValues).every(key => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key))).toBe(true);
-        const result = new JsRuleCompiler().compile(rule.code);
+        const result = createDefaultCompilerRegistry().compile(rule.language, rule.code);
         expect(result.ok).toBe(true);
         for (const param of result.params) expect(param.key).toMatch(/^[a-zA-Z_][a-zA-Z0-9_]*$/);
       }
@@ -118,19 +119,50 @@ describe('UI copy compliance', () => {
     expect(readme).not.toContain('DSL 预留插件');
   });
 
-  it.each([NEW_RULE_CODE, API_EXAMPLES])('keeps all starter and API templates 7-bit ASCII', code => {
+  it.each([NEW_RULE_CODE, NEW_COLOR_RULE_CODE, API_EXAMPLES])('keeps all starter and API templates 7-bit ASCII', code => {
     expect(code).toMatch(/^[\x00-\x7F]+$/);
     expect(new JsRuleCompiler().compile(code).ok).toBe(true);
   });
 
+  it.each([NEW_DSL_RULE_CODE, NEW_DSL_COLOR_RULE_CODE, DSL_API_EXAMPLES])('keeps DSL starter and API templates executable and ASCII', code => {
+    expect(code).toMatch(/^[\x00-\x7F]+$/);
+    expect(new DslRuleCompiler().compile(code)).toMatchObject({ ok: true });
+  });
+
+  it('styles the five DSL decoration classes with the requested palette', () => {
+    const css = readFileSync(resolve(root, 'src/styles.css'), 'utf8');
+    for (const [kind, color] of Object.entries({ comment: '#64748b', keyword: '#c084fc', builtin: '#38bdf8', fn: '#6ee7b7', number: '#fbbf24' })) {
+      const body = css.match(new RegExp('\\.cm-dsl-' + kind + '\\s*\\{([^}]+)\\}'))?.[1];
+      expect(body).toContain('color: ' + color);
+      if (kind === 'comment') expect(body).toContain('font-style: italic');
+    }
+  });
+
+  it('ships six JS and three pure DSL groups and documents the complete DSL workflow', () => {
+    expect(PRESETS).toHaveLength(9);
+    expect(sources.filter(file => file.endsWith('.emergencing.json'))).toHaveLength(9);
+    expect(PRESETS.slice(0, 6).every(p => p.rules.every(r => r.language === 'js'))).toBe(true);
+    expect(PRESETS.slice(6).map(p => p.id)).toEqual(['dsl-boids', 'dsl-vortex-galaxy', 'dsl-kuramoto-fireflies']);
+    for (const p of PRESETS.slice(6)) {
+      expect(p.rules.every(r => r.language === 'dsl')).toBe(true);
+      expect(p.config.groups).toHaveLength(1);
+      expect(p.config.groups![0].ratio).toBe(100);
+      expect(p.config.colorMode).toBe('rule');
+    }
+    for (const text of ['EmergenceDSL 专属向量规则语言手册', 'vec3 运算符重载', '粒子与全局只读符号',
+      'accel / force / color / scale / mem[i]', 'nearest / within', 'for n in nb', '内置数学与向量函数表',
+      '[查看编译 JS]', '[JS 接口]', '[DSL 语法]', '撤销历史', '草稿']) expect(readme).toContain(text);
+  });
+
   it('keeps completion labels and insertions ASCII with Chinese details', () => {
-    for (const item of PARTICLE_COMPLETIONS) {
+    for (const item of [...PARTICLE_COMPLETIONS, ...DSL_COMPLETIONS]) {
       expect(item.label).toMatch(/^[\x00-\x7F]+$/);
       if (item.apply !== undefined) {
         expect(typeof item.apply).toBe('string');
         expect(item.apply).toMatch(/^[\x00-\x7F]+$/);
       }
       expect(item.detail).toMatch(/[\u4e00-\u9fff]/u);
+      expect(item.detail).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/u);
     }
   });
 
@@ -149,12 +181,19 @@ describe('SimClient UI integration round trips', () => {
         expect(client.getState().rules.map(r => r.id)).toEqual(preset.rules.map(r => r.id));
         client.setConfig({ dim: 2 });
         client.stepOnce();
+        const initial = client.getState().snapshot!;
+        expect(initial.positions.every(Number.isFinite)).toBe(true);
+        expect(initial.colors.every(v => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
+        expect(initial.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
+        expect(initial.diagnostics).toEqual({});
         client.setConfig({ dim: 3 });
         client.stepOnce();
         const volume = client.getState().snapshot!;
         expect(volume.dim).toBe(3);
         expect(volume.count).toBe(preset.config.count);
         expect(volume.positions.every(Number.isFinite)).toBe(true);
+        expect(volume.colors.every(v => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
+        expect(volume.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
         expect(volume.positions.some((v, i) => i % 3 === 2 && Math.abs(v) > 1e-4)).toBe(true);
         expect(volume.diagnostics).toEqual({});
         client.setConfig({ dim: 2 });
@@ -164,6 +203,9 @@ describe('SimClient UI integration round trips', () => {
         // Grid dimension changes rebuild the lattice, unlike random/dam unflattening
         expect(flat.tick).toBe(preset.config.spawnLayout === 'grid' ? 1 : 3);
         expect(flat.positions.every((v, i) => i % 3 !== 2 || v === 0)).toBe(true);
+        expect(flat.positions.every(Number.isFinite)).toBe(true);
+        expect(flat.colors.every(v => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
+        expect(flat.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
         expect(flat.diagnostics).toEqual({});
       }
       expect(ticks.length).toBeGreaterThan(15);
