@@ -2,11 +2,13 @@
 import { MAX_PARTICLES, type WorldConfig } from './types';
 import { MAX_CELLS } from './spatialGrid';
 import type { CompiledRule, SimulationWorld } from './world';
-import { buildGridShader, clearGridShader, globalsShader, integrateShader, orderGridShader } from './webgpuKernels';
+import { clearGridShader, countGridShader, scanCellsLocalShader, scanBlocksPrefixShader, scanBlocksAddShader, scatterGridShader,
+  globalsStage1Shader, globalsStage2Shader, integrateShader } from './webgpuKernels';
 
 const UNIFORM_BYTES = 384;
 const GLOBAL_OFFSET = 24 * 4;
 const GLOBAL_BYTES = 10 * 16;
+const GLOBAL_STORAGE_BYTES = 11 * 16;
 const RULE_BINDINGS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const scopeMode = { all: 0, groups: 1, selected: 2, range: 3 };
 
@@ -52,21 +54,31 @@ export class WebGpuAccelerator {
   private readonly vel = new Float32Array(MAX_PARTICLES * 4);
   private readonly meta = new Uint32Array(MAX_PARTICLES);
   private readonly pipelines = new Map<string, GPUComputePipeline | null>();
+  private readonly bindGroups = new WeakMap<GPUComputePipeline, Map<string, GPUBindGroup>>();
   private clearGridPipeline!: GPUComputePipeline;
-  private buildGridPipeline!: GPUComputePipeline;
-  private orderGridPipeline!: GPUComputePipeline;
+  private countGridPipeline!: GPUComputePipeline;
+  private scanCellsLocalPipeline!: GPUComputePipeline;
+  private scanBlocksPrefixPipeline!: GPUComputePipeline;
+  private scanBlocksAddPipeline!: GPUComputePipeline;
+  private scatterGridPipeline!: GPUComputePipeline;
   private integratePipeline!: GPUComputePipeline;
-  private globalsPipeline!: GPUComputePipeline;
+  private globalsStage1Pipeline!: GPUComputePipeline;
+  private globalsStage2Pipeline!: GPUComputePipeline;
 
   private constructor(private readonly device: GPUDevice) {
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
     for (const binding of RULE_BINDINGS) {
-      const size = binding === 6 ? MAX_CELLS * 4 : MAX_PARTICLES * (binding === 5 || binding === 7 ? 4 : 16);
+      const size = binding === 6 ? MAX_CELLS * 8 : binding === 7 ? MAX_PARTICLES * 16 :
+        MAX_PARTICLES * (binding === 5 ? 4 : 16);
       this.buffers[binding] = device.createBuffer({ size, usage });
     }
-    this.buffers[11] = device.createBuffer({ size: GLOBAL_BYTES, usage });
+    this.buffers[11] = device.createBuffer({ size: GLOBAL_STORAGE_BYTES, usage });
     this.staging = device.createBuffer({ size: MAX_PARTICLES * 16 * 5,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    this.buffers[12] = device.createBuffer({ size: MAX_CELLS * 4, usage });
+    this.buffers[13] = device.createBuffer({ size: 256 * 4, usage });
+    this.buffers[14] = device.createBuffer({ size: MAX_PARTICLES * 8, usage });
+    this.buffers[15] = device.createBuffer({ size: 256 * 12 * 16, usage });
     device.lost?.then(() => { this.lost = true; this.resident = undefined; this.pipelines.clear(); });
   }
 
@@ -78,8 +90,10 @@ export class WebGpuAccelerator {
       if (!adapter || adapter.limits?.maxStorageBuffersPerShaderStage < 10) return null;
       device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 10 } });
       const gpu = new WebGpuAccelerator(device);
-      [gpu.clearGridPipeline, gpu.buildGridPipeline, gpu.integratePipeline, gpu.globalsPipeline, gpu.orderGridPipeline] =
-        await Promise.all([clearGridShader, buildGridShader, integrateShader, globalsShader, orderGridShader].map(code => gpu.compile(code)));
+      [gpu.clearGridPipeline, gpu.countGridPipeline, gpu.scanCellsLocalPipeline, gpu.scanBlocksPrefixPipeline, gpu.scanBlocksAddPipeline,
+        gpu.scatterGridPipeline, gpu.integratePipeline, gpu.globalsStage1Pipeline, gpu.globalsStage2Pipeline] =
+        await Promise.all([clearGridShader, countGridShader, scanCellsLocalShader, scanBlocksPrefixShader, scanBlocksAddShader,
+          scatterGridShader, integrateShader, globalsStage1Shader, globalsStage2Shader].map(code => gpu.compile(code)));
       if (gpu.lost) return null;
       return gpu;
     } catch {
@@ -138,15 +152,23 @@ export class WebGpuAccelerator {
   }
 
   private dispatch(encoder: GPUCommandEncoder, pipeline: GPUComputePipeline, uniform: GPUBuffer,
-    bindings: number[], count: number): void {
+    bindings: number[], count: number, workgroupSize = 64): void {
     const entries = [0, ...bindings].map(binding => ({
       binding, resource: { buffer: binding === 0 ? uniform : this.buffers[binding] },
     }));
-    const group = this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });
+    const slot = this.uniforms.indexOf(uniform);
+    const key = `${slot}:${bindings.join(',')}`;
+    let groups = this.bindGroups.get(pipeline);
+    if (!groups) { groups = new Map(); this.bindGroups.set(pipeline, groups); }
+    let group = groups.get(key);
+    if (!group) {
+      group = this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });
+      groups.set(key, group);
+    }
     const pass = encoder.beginComputePass();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, group);
-    pass.dispatchWorkgroups(Math.ceil(count / 64));
+    pass.dispatchWorkgroups(Math.ceil(count / workgroupSize));
     pass.end();
   }
 
@@ -157,11 +179,13 @@ export class WebGpuAccelerator {
     const base = this.uniform(0, packUniforms(world, c));
     const uniforms = rules.map((r, i) => this.uniform(i + 1, packUniforms(world, c, r)));
     const grid = (uniform: GPUBuffer, displayOnly: boolean) => {
-      this.dispatch(encoder, this.clearGridPipeline, uniform, [6, 8, 9, 10], Math.max(c.count, nx * ny * nz));
-      this.dispatch(encoder, this.buildGridPipeline, uniform, [1, 6, 7], c.count);
-      if (rules.some(r => (r.spec.kind === 'color') === displayOnly && r.transpiledWgsl!.includes('within(&'))) {
-        this.dispatch(encoder, this.orderGridPipeline, uniform, [6, 7], nx * ny * nz);
-      }
+      const cells = nx * ny * nz;
+      this.dispatch(encoder, this.clearGridPipeline, uniform, [6, 8, 9, 10, 12, 13], Math.max(c.count, cells, 256), 256);
+      this.dispatch(encoder, this.countGridPipeline, uniform, [1, 12, 14], c.count);
+      this.dispatch(encoder, this.scanCellsLocalPipeline, uniform, [6, 12, 13], cells, 256);
+      this.dispatch(encoder, this.scanBlocksPrefixPipeline, uniform, [13], 256, 256);
+      this.dispatch(encoder, this.scanBlocksAddPipeline, uniform, [6, 13], cells, 256);
+      this.dispatch(encoder, this.scatterGridPipeline, uniform, [1, 6, 7, 14], c.count);
     };
     grid(base, false);
     for (let i = 0; i < rules.length; i++) {
@@ -175,7 +199,8 @@ export class WebGpuAccelerator {
       // Preserve motion colors so paused edits can re-evaluate only display rules
       encoder.copyBufferToBuffer(this.buffers[10], 0, this.staging, 4 * size, size);
       grid(uniforms[color], true);
-      this.dispatch(encoder, this.globalsPipeline, base, [1, 2, 5, 11], 64);
+      this.dispatch(encoder, this.globalsStage1Pipeline, base, [1, 2, 5, 15], c.count, 256);
+      this.dispatch(encoder, this.globalsStage2Pipeline, base, [6, 11, 15], 256, 256);
       for (let i = color; i < rules.length; i++) {
         if (rules[i].spec.kind !== 'color') continue;
         encoder.copyBufferToBuffer(this.buffers[11], 0, uniforms[i], GLOBAL_OFFSET, GLOBAL_BYTES);
@@ -209,13 +234,7 @@ export class WebGpuAccelerator {
       world.grid.configure(c.cellSize, c.dim, c.boundary, c.bounds);
       world.ctx.prepareGlobals(c.dim);
       this.upload(world);
-      this.device.pushErrorScope?.('validation');
-      let bytes: number;
-      try { bytes = this.encode(world, c, rules, pipelines); }
-      finally {
-        const error = await this.device.popErrorScope?.();
-        if (error) throw error;
-      }
+      const bytes = this.encode(world, c, rules, pipelines);
       await this.staging.mapAsync(GPUMapMode.READ, 0, bytes);
       try {
         if (this.lost) throw new Error('WebGPU 设备已断开');

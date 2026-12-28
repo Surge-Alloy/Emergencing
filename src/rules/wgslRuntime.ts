@@ -38,8 +38,8 @@ export const ruleRuntime = uniformHeader + `
 @group(0) @binding(3) var<storage, read> memRead: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> memWrite: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> particleMeta: array<u32>;
-@group(0) @binding(6) var<storage, read> cellHead: array<i32>;
-@group(0) @binding(7) var<storage, read> particleNext: array<i32>;
+@group(0) @binding(6) var<storage, read> cellSpan: array<vec2u>;
+@group(0) @binding(7) var<storage, read> sortedPosId: array<vec4f>;
 @group(0) @binding(8) var<storage, read_write> accumAcc: array<vec4<f32>>;
 @group(0) @binding(9) var<storage, read_write> accumDv: array<vec4<f32>>;
 @group(0) @binding(10) var<storage, read_write> visuals: array<vec4<f32>>;
@@ -153,100 +153,59 @@ fn apply_color(v: vec4f) {
   else { dsl_set_color(v.xyz); }
 }
 
-struct NeighborSet {
-  count: u32, ids: array<u32, 64>, dist: array<f32, 64>,
-  dx: array<f32, 64>, dy: array<f32, 64>, dz: array<f32, 64>,
+struct WithinQuery { radius: f32, cap: u32, mask: u32, count: u32, }
+struct WithinStats { count: u32, meanPos: vec3f, meanVel: vec3f, sep: vec3f, }
+fn dsl_min_image(d0: vec3f) -> vec3f {
+  let h = vec3f(u.halfW, u.halfH, u.halfD); var d = planar(d0);
+  if (u.boundary == 0u) { d = select(select(d, d + 2.0 * h, d < -h), d - 2.0 * h, d > h); }
+  return d;
 }
-fn neighbor_delta(nb: ptr<function, NeighborSet>, i: u32) -> vec3f {
-  return vec3f((*nb).dx[i], (*nb).dy[i], (*nb).dz[i]);
-}
-// Store squared distances for insertion and separation
-fn query(nb: ptr<function, NeighborSet>, radius: f32, requested: f32, mask: u32, sortByDist: bool) {
-  (*nb).count = 0u;
-  let cap = u32(clamp(requested, 0.0, 64.0));
-  if (cap == 0u || radius < 0.0 || (mask & 255u) == 0u) { return; }
-  let size = gridSize();
-  let cell = gridCell(pos);
-  var r = vec3i(min(vec3f(size), ceil(vec3f(radius) / vec3f(u.cellW, u.cellH, u.cellD))));
-  if (u.dim == 2u) { r.z = 0; }
-  let wrap = u.boundary == 0u;
-  let start = select(max(vec3i(0), cell - r), cell - r, wrap);
-  let span = select(min(size, cell + r + vec3i(1)) - start, min(size, 2 * r + vec3i(1)), wrap);
-  let h = vec3f(u.halfW, u.halfH, u.halfD);
-  for (var z = 0; z < span.z; z++) {
-    for (var y = 0; y < span.y; y++) {
-      for (var x = 0; x < span.x; x++) {
-        if (!budget()) { return; }
-        let c = (start + vec3i(x,y,z) + size) % size;
-        for (var j = cellHead[gridIndex(c)]; j >= 0; j = particleNext[j]) {
-          if (!budget()) { return; }
-          let p = u32(j);
-          if (p == id || ((1u << (particleMeta[p] & 255u)) & mask) == 0u) { continue; }
-          var d = planar(posMass[p].xyz - pos);
-          if (wrap) { d = select(select(d, d + 2.0 * h, d < -h), d - 2.0 * h, d > h); }
-          let ds = dot(d, d);
-          if (ds > radius * radius) { continue; }
-          var at = (*nb).count;
-          if (sortByDist) {
-            while (at > 0u) {
-              if (!budget()) { return; }
-              let prev = at - 1u;
-              let old = (*nb).dist[prev];
-              if (old < ds || (old == ds && (*nb).ids[prev] < p)) { break; }
-              if (at < cap) {
-                (*nb).ids[at] = (*nb).ids[prev];
-                (*nb).dist[at] = old;
-                (*nb).dx[at] = (*nb).dx[prev];
-                (*nb).dy[at] = (*nb).dy[prev];
-                (*nb).dz[at] = (*nb).dz[prev];
-              }
-              at--;
-            }
-          }
-          if (at >= cap) { continue; }
-          (*nb).ids[at] = p;
-          (*nb).dist[at] = ds;
-          (*nb).dx[at] = d.x;
-          (*nb).dy[at] = d.y;
-          (*nb).dz[at] = d.z;
-          (*nb).count = min(cap, (*nb).count + 1u);
-          if (!sortByDist && (*nb).count == cap) { return; }
-        }
-      }
-    }
+fn within(nb: ptr<function, WithinQuery>, radius: f32, cap: f32, mask: f32) {
+  (*nb).radius = radius; (*nb).cap = u32(clamp(cap, 0.0, 64.0)); (*nb).mask = u32(i32(mask)); (*nb).count = 0u;
+  if ((*nb).cap == 0u || radius < 0.0 || ((*nb).mask & 255u) == 0u) { return; }
+  let radiusSq = radius * radius;
+  for (var slot = 0u; slot < u.count; slot++) {
+    if (!budget()) { return; }
+    let packed = sortedPosId[slot]; let p_id = bitcast<u32>(packed.w); if (p_id == id || ((1u << (particleMeta[p_id] & 255u)) & (*nb).mask) == 0u) { continue; }
+    if (dot(dsl_min_image(packed.xyz - pos), dsl_min_image(packed.xyz - pos)) <= radiusSq) { (*nb).count++; if ((*nb).count >= (*nb).cap) { return; } }
   }
 }
-fn within(nb: ptr<function, NeighborSet>, radius: f32, cap: f32, mask: f32) {
-  query(nb, radius, cap, u32(i32(mask)), false);
+fn dsl_within_id(nb: ptr<function, WithinQuery>, index: u32) -> u32 {
+  var matched = 0u; let radiusSq = (*nb).radius * (*nb).radius;
+  for (var slot = 0u; slot < u.count; slot++) { let packed = sortedPosId[slot]; let p_id = bitcast<u32>(packed.w); if (p_id == id || ((1u << (particleMeta[p_id] & 255u)) & (*nb).mask) == 0u) { continue; } let d = dsl_min_image(packed.xyz - pos); if (dot(d,d) <= radiusSq) { if (matched == index) { return p_id; } matched++; if (matched >= (*nb).cap) { break; } } }
+  return id;
 }
-fn nearest(nb: ptr<function, NeighborSet>, k: f32, radius: f32, mask: f32) {
-  query(nb, radius, k, u32(i32(mask)), true);
+fn dsl_stream_within(nb: ptr<function, WithinQuery>, mode: u32, comfort: f32) -> vec3f {
+  var sum = vec3f(0); var matched = 0u; let radiusSq = (*nb).radius * (*nb).radius;
+  for (var slot = 0u; slot < u.count; slot++) { if (!budget()) { break; } let packed = sortedPosId[slot]; let p_id = bitcast<u32>(packed.w); if (p_id == id || ((1u << (particleMeta[p_id] & 255u)) & (*nb).mask) == 0u) { continue; } let d = dsl_min_image(packed.xyz - pos); let ds = dot(d,d); if (ds > radiusSq) { continue; } matched++; if (mode == 0u) { sum += d; } else if (mode == 1u) { sum += planar(velPad[p_id].xyz); } else if (comfort >= 0.0 && ds <= comfort * comfort) { sum -= d / max(ds, 0.001); } if (matched >= (*nb).cap) { break; } }
+  let n = f32(max(1u, matched)); if (mode == 0u) { return pos + sum / n; } if (mode == 1u) { return sum / n; } return sum;
 }
-fn aggregate_neighbors(nb: ptr<function, NeighborSet>, mode: u32, comfort: f32) -> vec3f {
-  var sum = vec3f(0);
-  for (var i = 0u; i < (*nb).count; i++) {
-    if (!budget()) { break; }
-    let d = neighbor_delta(nb, i);
-    if (mode == 0u) { sum += d; }
-    else if (mode == 1u) { sum += planar(velPad[(*nb).ids[i]].xyz); }
-    else {
-      let ds = (*nb).dist[i];
-      if (comfort >= 0.0 && ds <= comfort * comfort) { sum -= d / max(ds, 0.001); }
-    }
+// NEAREST_BLOCK_START
+struct NearestSet { count: u32, ids: array<u32, 32>, distSq: array<f32, 32>, }
+fn nearest(nb: ptr<function, NearestSet>, k: f32, radius: f32, mask: f32) {
+  (*nb).count = 0u; let cap = u32(clamp(k, 0.0, 32.0)); let radiusSq = radius * radius; let m = u32(i32(mask));
+  for (var slot = 0u; slot < u.count; slot++) { if (!budget()) { return; } let packed = sortedPosId[slot]; let p_id = bitcast<u32>(packed.w); if (p_id == id || ((1u << (particleMeta[p_id] & 255u)) & m) == 0u) { continue; } let d = dsl_min_image(packed.xyz - pos); let ds = dot(d,d); if (ds > radiusSq) { continue; }
+    var at = (*nb).count; while (at > 0u) { let prev = at - 1u; if ((*nb).distSq[prev] < ds || ((*nb).distSq[prev] == ds && (*nb).ids[prev] < p_id)) { break; } if (at < cap) { (*nb).ids[at] = (*nb).ids[prev]; (*nb).distSq[at] = (*nb).distSq[prev]; } at--; }
+    if (at < cap) { (*nb).ids[at] = p_id; (*nb).distSq[at] = ds; (*nb).count = min(cap, (*nb).count + 1u); }
   }
-  let n = f32(max(1u, (*nb).count));
-  if (mode == 0u) { return pos + sum / n; }
-  if (mode == 1u) { return sum / n; }
-  return sum;
 }
+fn nearest_delta(nb: ptr<function, NearestSet>, i: u32) -> vec3f { return dsl_min_image(posMass[(*nb).ids[i]].xyz - pos); }
+fn neighbor_delta(nb: ptr<function, NearestSet>, i: u32) -> vec3f { return nearest_delta(nb, i); }
+fn aggregate_nearest(nb: ptr<function, NearestSet>, mode: u32, comfort: f32) -> vec3f {
+  var sum = vec3f(0); for (var i = 0u; i < (*nb).count; i++) { let d = nearest_delta(nb, i); if (mode == 0u) { sum += d; } else if (mode == 1u) { sum += planar(velPad[(*nb).ids[i]].xyz); } else if (comfort >= 0.0 && (*nb).distSq[i] <= comfort * comfort) { sum -= d / max((*nb).distSq[i], 0.001); } }
+  let n = f32(max(1u, (*nb).count)); if (mode == 0u) { return pos + sum / n; } if (mode == 1u) { return sum / n; } return sum;
+}
+// NEAREST_BLOCK_END
+fn aggregate_neighbors(nb: ptr<function, WithinQuery>, mode: u32, comfort: f32) -> vec3f { return dsl_stream_within(nb, mode, comfort); }
+fn dsl_stream_sep(nb: ptr<function, WithinQuery>, comfort: f32) -> vec3f { return dsl_stream_within(nb, 2u, comfort); }
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   id = gid.x;
   if (id >= u.count) { return; }
   // Keep the same automatic layout even for rules with no queries or outputs
-  _ = arrayLength(&cellHead);
-  _ = arrayLength(&particleNext);
+  _ = arrayLength(&cellSpan);
+  _ = arrayLength(&sortedPosId);
   _ = arrayLength(&accumAcc);
   _ = arrayLength(&accumDv);
   _ = arrayLength(&visuals);

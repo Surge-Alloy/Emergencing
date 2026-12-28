@@ -8,7 +8,7 @@ import { ParticleCursor, RuleContext, type ExecutableRuleFn, type RuleCompileRes
 
 export type DslType = 'num' | 'vec3' | 'bool' | 'neighbors' | 'neighbor' | 'color';
 type Token = { text: string; line: number; kind: 'id' | 'num' | 'string' | 'symbol' | 'end' };
-export type Binding = { type: DslType; parts: string[]; mutable: boolean };
+export type Binding = { type: DslType; parts: string[]; mutable: boolean; neighborKind?: 'within' | 'nearest' };
 export type Expr = { type: DslType; op: string; args: Expr[]; line: number; value?: string; binding?: Binding };
 const DOT = String.fromCharCode(46), RANGE = DOT + DOT;
 const axes = ['x', 'y', 'z'];
@@ -155,7 +155,9 @@ class Parser {
     if (this.take('let')) {
       const name = this.identifier(); this.expect('='); const value = this.expression(); this.read(value);
       if (value.type === 'neighbor') fail(name.line, '邻居绑定仅可用于邻居循环', '类型错误');
-      const binding = this.declare(name, value.type, true), parts = this.gen.expr(value);
+      const binding = this.declare(name, value.type, true);
+      if (value.op === 'call' && (value.value === 'within' || value.value === 'nearest')) binding.neighborKind = value.value;
+      const parts = this.gen.expr(value);
       this.wgsl.declare(binding, value);
       this.gen.line(`let ${binding.parts.map((p, i) => `${p} = ${parts[i]}`).join(', ')};`);
     } else if (this.is('param') && this.tokens[this.at + 1].text !== '(') {
@@ -190,11 +192,12 @@ class Parser {
     }
     if (!['\n', ';', '}'].includes(this.token.text) && this.token.kind !== 'end') fail(this.token.line, '语句之间需要换行或分号');
   }
-  private block(binding?: { token: Token; type: DslType; parts: string[] }): void {
+  private block(binding?: { token: Token; type: DslType; parts: string[]; neighborKind?: 'within' | 'nearest' }): void {
     this.newlines(); this.expect('{'); this.scopes.push(new Map());
     if (binding) {
       const local = this.declare(binding.token, binding.type, false);
       local.parts = binding.parts;
+      local.neighborKind = binding.neighborKind;
     }
     this.separators();
     while (!this.is('}')) {
@@ -216,7 +219,7 @@ class Parser {
   private forStatement(line: number): void {
     const name = this.identifier(); this.expect('in'); const start = this.expression(); this.read(start);
     const label = this.gen.name('_i');
-    let binding: { token: Token; type: DslType; parts: string[] };
+    let binding: { token: Token; type: DslType; parts: string[]; neighborKind?: 'within' | 'nearest' };
     if (this.take(RANGE)) {
       this.type(start, 'num'); const end = this.expression(); this.type(end, 'num');
       const a = this.gen.expr(start)[0], b = this.gen.scalar(`Math.trunc(${this.gen.expr(end)[0]})`);
@@ -227,7 +230,7 @@ class Parser {
       this.type(start, 'neighbors'); const nb = this.gen.scalar(this.gen.expr(start)[0]);
       this.gen.line(`for (let ${label} = 0; ${label} < ${nb}.count; ${label}++) {`);
       this.wgsl.neighbors(label, nb, start);
-      binding = { token: name, type: 'neighbor', parts: [nb, label] };
+      binding = { token: name, type: 'neighbor', parts: [nb, label], neighborKind: start.binding?.neighborKind };
     }
     this.gen.line(`__line = ${line};`); this.gen.line(loopGuard); this.loops++; this.block(binding); this.loops--; this.gen.line('}'); this.wgsl.line('}');
   }

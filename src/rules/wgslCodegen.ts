@@ -16,6 +16,7 @@ const axes = ['x', 'y', 'z'];
 export class WgslGenerator {
   private serial = 0;
   private lines: string[] = [];
+  private needsNearest = false;
   private name() { return 'tmp' + this.serial++; }
   line(s: string) { this.lines.push(s); }
   private temp(value: string): string {
@@ -33,7 +34,9 @@ export class WgslGenerator {
       if (line.endsWith('{')) indent++;
       return formatted;
     });
-    return ruleRuntime + body.join('\n') + '\n}\n';
+    const runtime = this.needsNearest ? ruleRuntime : ruleRuntime.replace(
+      /\/\/ NEAREST_BLOCK_START[\s\S]*?\/\/ NEAREST_BLOCK_END\n?/, '');
+    return runtime + body.join('\n') + '\n}\n';
   }
   declare(binding: Binding, value: Expr) {
     this.line(`var ${binding.parts[0]} = ${this.expr(value)};`);
@@ -90,11 +93,13 @@ export class WgslGenerator {
     if (e.op === 'component') return `${this.expr(e.args[0])}.${n}`;
     if (e.op === 'neighborMem' || e.op === 'neighborProp') {
       const [nb, i] = e.args[0].binding!.parts, p = `${nb}.ids[${i}]`;
-      if (e.op === 'neighborMem') return `dsl_get_mem(${p}, ${this.expr(e.args[1])})`;
-      const delta = `neighbor_delta(&${nb}, ${i})`;
+      const kind = e.args[0].binding!.neighborKind;
+      const pid = kind === 'within' ? `dsl_within_id(&${nb}, ${i})` : p;
+      if (e.op === 'neighborMem') return `dsl_get_mem(${pid}, ${this.expr(e.args[1])})`;
+      const delta = kind === 'within' ? `dsl_min_image(posMass[${pid}].xyz - pos)` : `neighbor_delta(&${nb}, ${i})`;
       const props: Record<string, string> = {
-        id: `f32(${p})`, group: `f32(particleMeta[${p}] & 255u)`, dist: `sqrt(${nb}.dist[${i}])`,
-        dir: `dsl_norm(${delta})`, offset: delta, pos: `(pos + ${delta})`, vel: `planar(velPad[${p}].xyz)`,
+        id: `f32(${pid})`, group: `f32(particleMeta[${pid}] & 255u)`, dist: kind === 'within' ? `length(${delta})` : `sqrt(${nb}.distSq[${i}])`,
+        dir: `dsl_norm(${delta})`, offset: delta, pos: `(pos + ${delta})`, vel: `planar(velPad[${pid}].xyz)`,
       };
       return props[n];
     }
@@ -129,13 +134,15 @@ export class WgslGenerator {
     if (e.op === 'count') return `f32(${a}.count)`;
     if (e.op === 'aggregate') {
       const mode = n === 'mean_pos' ? 0 : n === 'mean_vel' ? 1 : 2;
-      return this.temp(`aggregate_neighbors(&${a}, ${mode}u, ${b ?? '1e19f'})`);
+      const kind = e.args[0].binding?.neighborKind;
+      return this.temp(`${kind === 'within' ? 'aggregate_neighbors' : 'aggregate_nearest'}(&${a}, ${mode}u, ${b ?? '1e19f'})`);
     }
     switch (n) {
       case 'rand': return this.temp('dsl_rand(&rng_state)');
       case 'within': case 'nearest': {
         const nb = this.name();
-        this.line(`var ${nb}: NeighborSet;`);
+        if (n === 'nearest') this.needsNearest = true;
+        this.line(`var ${nb}: ${n === 'nearest' ? 'NearestSet' : 'WithinQuery'};`);
         this.line(`${n}(&${nb}, ${a}, ${b ?? (n === 'within' ? '48.0' : '120.0')}, ${c ?? '255.0'});`);
         return nb;
       }

@@ -102,6 +102,27 @@ describe('dual DSL emission', () => {
       }
     }
   });
+  it('uses streaming within state and compact nearest state', () => {
+    const streamingIds = ['dsl-supernova-shockwave', 'dsl-lorenz-attractor', 'dsl-thomas-labyrinth',
+      'dsl-chladni-cymatics', 'dsl-hopf-fibration', 'dsl-fireflies'];
+    for (const preset of PRESETS.filter(p => streamingIds.includes(p.id))) {
+      for (const spec of preset.rules.filter(r => r.language === 'dsl')) {
+        const result = compiler.compile(spec.code);
+        expect(result.ok, result.error).toBe(true);
+        expect(result.transpiledWgsl).not.toContain('NearestSet');
+        expect(result.transpiledWgsl).not.toMatch(/array<[^>]+, 64>/);
+      }
+    }
+    const nearestPreset = PRESETS.find(p => p.id === 'dsl-boids');
+    expect(nearestPreset).toBeTruthy();
+    const nearestRules = nearestPreset!.rules.filter(r => r.language === 'dsl' && r.code.includes('nearest('));
+    expect(nearestRules.length).toBeGreaterThan(0);
+    for (const spec of nearestRules) {
+      const result = compiler.compile(spec.code);
+      expect(result.transpiledWgsl).toContain('NearestSet');
+      expect(result.transpiledWgsl).toContain('array<u32, 32>');
+    }
+  });
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -172,6 +193,8 @@ function mockDevice() {
     })),
     createComputePipeline: vi.fn(() => ({ getBindGroupLayout: () => ({}) })),
     createBindGroup: vi.fn((descriptor: GPUBindGroupDescriptor) => descriptor),
+    pushErrorScope: vi.fn(),
+    popErrorScope: vi.fn(async () => undefined),
     createCommandEncoder: () => ({
       beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups: dispatch, end() {} }),
       copyBufferToBuffer(src: Uint8Array, from: number, dst: Uint8Array, to: number, length: number) {
@@ -216,8 +239,10 @@ describe('WebGPU command stream', () => {
       f.set([0.25, 0.5, 0.75, 1.5, -1, 0, 0, 1], 65 * 12);
     });
     expect(await gpu.stepAndSync(w)).toBe(true);
-    expect(dispatch.mock.calls.map(c => c[0])).toEqual([18, 2, 2, 2, 18, 2, 1, 2]);
-    expect(device.createComputePipeline).toHaveBeenCalledTimes(7);
+    expect(dispatch.mock.calls.map(c => c[0])).toEqual([5, 2, 5, 1, 5, 2, 2, 2, 5, 2, 5, 1, 5, 2, 1, 1, 2]);
+    expect(device.createComputePipeline).toHaveBeenCalledTimes(11);
+    expect(device.pushErrorScope).not.toHaveBeenCalled();
+    expect(device.popErrorScope).not.toHaveBeenCalled();
     expect(device.createBindGroup.mock.calls.map(([d]) => Array.from(d.entries).length)).toContain(11);
     expect(new Uint32Array(buffers[4].buffer)[2]).toBe(256);
     const uniforms = buffers.filter(b => b.length === 384);
@@ -239,7 +264,8 @@ describe('WebGPU command stream', () => {
     w.updateRuleParams('motion', { gain: 9 });
     device.queue.writeBuffer.mockClear();
     await gpu.stepAndSync(w);
-    expect(device.createComputePipeline).toHaveBeenCalledTimes(7);
+    expect(device.createComputePipeline).toHaveBeenCalledTimes(11);
+    expect(device.createBindGroup).toHaveBeenCalledTimes(17);
     expect(device.queue.writeBuffer.mock.calls.every(([dst]) => dst.length === 384)).toBe(true);
     expect(floats[64]).toBe(9);
     w.setConfig({ computeBackend: 'cpu' });
@@ -267,7 +293,7 @@ describe('WebGPU command stream', () => {
       staging[39] = -1;
     });
     expect(await gpu.stepAndSync(w)).toBe(false);
-    expect(dispatch.mock.calls.map(c => c[0])).toEqual([2, 1, 2, 1, 1]);
+    expect(dispatch.mock.calls.map(c => c[0])).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
     expect(w.store.posX[0]).toBe(before);
     expect(w.store.mem[0]).toBe(1);
     expect(w.buildSnapshot()).toMatchObject({ tick: 1, activeBackend: 'cpu', backendNote: 'WebGPU 循环超限 / CPU 运行' });
@@ -283,7 +309,7 @@ describe('WebGPU command stream', () => {
     }));
     expect(await gpu.stepAndSync(w)).toBe(false);
     expect(await gpu.stepAndSync(w)).toBe(false);
-    expect(device.createShaderModule).toHaveBeenCalledTimes(6);
+    expect(device.createShaderModule).toHaveBeenCalledTimes(10);
     w.setRules([rule('mem[0] += 1')]);
     map.mockRejectedValueOnce(new Error('读取失败'));
     expect(await gpu.stepAndSync(w)).toBe(false);
