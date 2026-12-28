@@ -1,0 +1,126 @@
+import { javascriptLanguage } from '@codemirror/lang-javascript';
+import { ParticleStore } from '../engine/particleStore';
+import { SpatialHashGrid } from '../engine/spatialGrid';
+import { VecPool } from '../engine/vecPool';
+import type { RuleParamSpec, WorldConfig } from '../engine/types';
+import { ParticleCursor, RuleContext } from './types';
+import type { ExecutableRuleFn, ParamFn, RuleCompileResult, RuleCompilerPlugin } from './types';
+
+export function conciseDiagnostic(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error))
+    .replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/')
+    .replace(/\s+/g, ' ').slice(0, 240).replace(/[.\s]+$/, '') || 'Unknown error';
+}
+export function assertParam(key: string, defaultValue: number, min = -100, max = 100, step = 0.1): void {
+  if (typeof key !== 'string' || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) {
+    throw new Error('[PARAM] Key must be an ASCII identifier');
+  }
+  if (!Number.isFinite(defaultValue) || !Number.isFinite(min) || !Number.isFinite(max) || !Number.isFinite(step) || min > max || step <= 0) {
+    throw new Error('[PARAM] Expected finite default and ordered bounds with positive step');
+  }
+}
+export function validateParam(key: string, defaultValue: number, min = -100, max = 100, step = 0.1): RuleParamSpec {
+  assertParam(key, defaultValue, min, max, step);
+  return { key, defaultValue, min, max, step };
+}
+
+const guard = "if (++__ops > 50000) throw new Error('[BUDGET] Loop iteration limit exceeded');";
+const numberLiteral = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+// A private frozen copy avoids rules accidentally modifying the host Math object.
+const ruleMath = Object.freeze(Object.create(null, Object.getOwnPropertyDescriptors(Math))) as Math;
+
+/** Local rule convenience isolation, not a security boundary for hostile JavaScript */
+export class JsRuleCompiler implements RuleCompilerPlugin {
+  readonly language = 'js' as const;
+  compile(source: string): RuleCompileResult {
+    let line = 1;
+    for (let i = 0; i < source.length; i++) {
+      if (source.charCodeAt(i) > 127) return { ok: false, params: [],
+        error: '[ASCII ONLY] Non-ASCII character on line ' + line, errorLine: line };
+      if (source[i] === '\n' || (source[i] === '\r' && source[i + 1] !== '\n')) line++;
+    }
+    const specs = new Map<string, RuleParamSpec>();
+    let errorLine: number | undefined;
+    const collect: ParamFn = (key, def, min, max, step) => {
+      const spec = validateParam(key, def, min, max, step);
+      if (!specs.has(key)) specs.set(key, spec);
+      return def;
+    };
+    try {
+      const tree = javascriptLanguage.parser.parse(source);
+      const edits: { at: number; text: string }[] = [];
+      // CodeMirror's JS tokenizer/parser handles comments, strings, regex literals,
+      // template interpolations, nested statements, and all three for variants.
+      tree.iterate({ enter(node) {
+        const text = source.slice(node.from, node.to);
+        const fail = (message: string): never => {
+          errorLine = source.slice(0, node.from).split(/\r\n?|\n/).length;
+          throw new Error(message);
+        };
+        if (node.type.isError) fail('[SYNTAX] Invalid JavaScript');
+        if ((node.name === 'VariableName' || node.name === 'VariableDefinition') &&
+          (text === 'eval' || text === '__ops' || /\\u/.test(text))) {
+          fail('[SANDBOX] Reserved identifier');
+        }
+        if (['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoStatement'].includes(node.name)) {
+          const syntax = node.node;
+          const body = node.name === 'DoStatement' ? syntax.firstChild?.nextSibling : syntax.lastChild;
+          if (!body) return fail('[SYNTAX] Missing loop body');
+          if (body.name === 'Block') edits.push({ at: body.from + 1, text: guard });
+          else {
+            // Wrap single statements too, preserving continue, break, labels and else.
+            edits.push({ at: body.from, text: '{' + guard });
+            edits.push({ at: body.to, text: '}' });
+          }
+        }
+        if (node.name === 'CallExpression' && node.node.firstChild?.name === 'VariableName' &&
+          source.slice(node.node.firstChild.from, node.node.firstChild.to) === 'param') {
+          const args = node.node.getChild('ArgList');
+          const values: { name: string; text: string }[] = [];
+          for (let child = args?.firstChild; child; child = child.nextSibling) {
+            if (!['(', ')', ','].includes(child.name)) values.push({ name: child.name, text: source.slice(child.from, child.to) });
+          }
+          if (values[0]?.name === 'String') {
+            // Only a parser-confirmed single literal is evaluated, never an expression.
+            const key: string = new Function('"use strict"; return (' + values[0].text + ')')();
+            if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) fail('[PARAM] Key must be an ASCII identifier');
+            const numbers = values.slice(1).map(v => v.text.replace(/\s/g, ''));
+            if (numbers.length >= 1 && numbers.length <= 4 && numbers.every(n => numberLiteral.test(n))) {
+              collect(key, Number(numbers[0]), numbers[1] === undefined ? undefined : Number(numbers[1]),
+                numbers[2] === undefined ? undefined : Number(numbers[2]), numbers[3] === undefined ? undefined : Number(numbers[3]));
+            }
+          }
+        }
+      } });
+      let instrumented = source;
+      // Stable insertion order matters when nested unbraced loops share an endpoint.
+      edits.sort((a, b) => b.at - a.at);
+      for (const edit of edits) instrumented = instrumented.slice(0, edit.at) + edit.text + instrumented.slice(edit.at);
+      // Strict mode disallows an eval formal parameter; reject eval identifiers above.
+      // All omitted arguments after Math are explicitly shadowed as undefined.
+      const fn = new Function('p', 'ctx', 'param', 'Math', 'window', 'self', 'globalThis', 'document',
+        'fetch', 'XMLHttpRequest', 'WebSocket', 'Worker', 'postMessage', 'Function',
+        '"use strict";\nlet __ops = 0;\n' + instrumented) as (...args: unknown[]) => void;
+      const execute: ExecutableRuleFn = (p, ctx, param) => fn(p, ctx, param, ruleMath);
+      const store = new ParticleStore(2), grid = new SpatialHashGrid(2), pool = new VecPool();
+      const cursor = new ParticleCursor(store, pool), ctx = new RuleContext(store, grid, pool);
+      for (const dim of [2, 3] as const) {
+        const config: WorldConfig = { dim, count: 2, seed: 42, bounds: Object.freeze({ halfW: 320, halfH: 220, halfD: 220 }),
+          boundary: 'wrap', dt: 1 / 60, damping: 0.04, maxSpeed: 180, initialSpeed: 0, cellSize: 45, colorMode: 'group' };
+        for (const count of [1, 2]) {
+          store.resetSeeded(count, 42, dim, config.bounds, 0);
+          store.posX.set([0, 1]); store.posY.fill(0); store.posZ.fill(0); store.selected[0] = count === 2 ? 1 : 0;
+          grid.build(store, 45, dim, 'wrap', config.bounds);
+          cursor.bind(0, dim); ctx.bind(0, config, 0, 0); pool.reset();
+          execute(cursor, ctx, collect);
+        }
+      }
+      return { ok: true, params: [...specs.values()], execute };
+    } catch (error) {
+      return { ok: false, params: [], error: conciseDiagnostic(error), ...(errorLine ? { errorLine } : {}) };
+    }
+  }
+}
+
+
+

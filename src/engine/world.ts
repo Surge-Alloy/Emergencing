@@ -1,0 +1,197 @@
+import { ParticleStore } from './particleStore';
+import { SpatialHashGrid } from './spatialGrid';
+import type { FrameSnapshot, RuleParamSpec, RuleSpec, WorldConfig } from './types';
+import { VecPool } from './vecPool';
+import { computeEmergenceMetrics, encodeInstanceColors } from './metrics';
+import { createDefaultCompilerRegistry, RuleCompilerRegistry } from '../rules/registry';
+import { ParticleCursor, RuleContext } from '../rules/types';
+import type { ExecutableRuleFn, ParamFn } from '../rules/types';
+import { conciseDiagnostic, assertParam } from '../rules/jsCompiler';
+
+export const DEFAULT_WORLD_CONFIG: Readonly<WorldConfig> = Object.freeze({
+  dim: 2, count: 1800, seed: 42, bounds: Object.freeze({ halfW: 320, halfH: 220, halfD: 220 }),
+  boundary: 'wrap', dt: 1 / 60, damping: 0.04, maxSpeed: 180, initialSpeed: 28, cellSize: 45, colorMode: 'group',
+});
+interface ActiveRule {
+  spec: RuleSpec;
+  execute: ExecutableRuleFn;
+  lookup: ParamFn;
+  failed: boolean;
+}
+const finite = (n: number) => Number.isFinite(n) ? n : 0;
+
+export class SimulationWorld {
+  readonly store = new ParticleStore();
+  readonly grid = new SpatialHashGrid();
+  readonly vecPool = new VecPool();
+  readonly cursor = new ParticleCursor(this.store, this.vecPool);
+  readonly ctx = new RuleContext(this.store, this.grid, this.vecPool);
+  tick = 0;
+  time = 0;
+  private config: WorldConfig;
+  private rules: RuleSpec[] = [];
+  private compiled: ActiveRule[] = [];
+  private diagnostics: Record<string, string> = {};
+  private paramSpecs: Record<string, RuleParamSpec[]> = {};
+
+  constructor(partial: Partial<WorldConfig> = {}, private readonly registry: RuleCompilerRegistry = createDefaultCompilerRegistry()) {
+    this.config = { ...DEFAULT_WORLD_CONFIG, bounds: { ...DEFAULT_WORLD_CONFIG.bounds } };
+    this.setConfig(partial);
+    this.reset();
+  }
+  getConfig(): WorldConfig { return { ...this.config, bounds: { ...this.config.bounds } }; }
+  setConfig(partial: Partial<WorldConfig>): void {
+    const old = this.config;
+    const next: WorldConfig = { ...old, ...partial, bounds: Object.freeze({ ...old.bounds, ...partial.bounds }) };
+    if (next.dim !== 2 && next.dim !== 3) throw new RangeError('Dimension must be 2 or 3');
+    if (!Number.isInteger(next.count) || next.count < 0 || next.count > this.store.capacity) throw new RangeError('Count exceeds particle capacity');
+    if (!Number.isFinite(next.seed)) throw new RangeError('Seed must be finite');
+    for (const value of [next.dt, next.cellSize, next.bounds.halfW, next.bounds.halfH]) {
+      if (!Number.isFinite(value) || value <= 0) throw new RangeError('Time step, cell size and active bounds must be positive');
+    }
+    for (const value of [next.bounds.halfD, next.damping, next.maxSpeed, next.initialSpeed]) {
+      if (!Number.isFinite(value) || value < 0) throw new RangeError('Depth, damping and speeds must be finite and non-negative');
+    }
+    if (next.dim === 3 && next.bounds.halfD === 0) throw new RangeError('3D depth must be positive');
+    if (!['wrap', 'bounce'].includes(next.boundary) || !['group', 'speed', 'density'].includes(next.colorMode)) throw new RangeError('Invalid boundary or color mode');
+    this.config = next;
+    if (next.count !== old.count || next.seed !== old.seed) this.reset();
+    else if (next.dim !== old.dim) {
+      if (next.dim === 2) this.store.enforce2D();
+      else this.store.unflattenZIfFlat(next.bounds.halfD, next.seed);
+    }
+    // Normalize existing coordinates immediately when bounds or boundary change.
+    if (partial.bounds || partial.boundary) this.constrain();
+  }
+  reset(): void {
+    const c = this.config;
+    this.store.resetSeeded(c.count, c.seed, c.dim, c.bounds, c.initialSpeed);
+    this.tick = 0; this.time = 0;
+    // An explicit reset re-enables runtime-faulted rules for a fresh attempt.
+    for (const rule of this.compiled) { rule.failed = false; delete this.diagnostics[rule.spec.id]; }
+  }
+  setRules(rules: RuleSpec[]): void {
+    const previous = new Map(this.rules.map(r => [r.id, r.paramValues]));
+    this.compiled = []; this.diagnostics = {}; this.paramSpecs = {};
+    this.rules = rules.map(input => ({ ...input, scope: { ...input.scope }, paramValues: {
+      ...previous.get(input.id), ...input.paramValues,
+    } }));
+    for (const spec of this.rules) {
+      const result = this.registry.compile(spec.language, spec.code);
+      Object.defineProperty(this.paramSpecs, spec.id, { value: result.params, enumerable: true, configurable: true });
+      if (!result.ok || !result.execute) { this.recordDiagnostic(spec.id, result.error ?? '[COMPILE ERROR] Missing executable'); continue; }
+      for (const param of result.params) {
+        if (!Object.hasOwn(spec.paramValues, param.key) || !Number.isFinite(spec.paramValues[param.key])) {
+          Object.defineProperty(spec.paramValues, param.key, { value: param.defaultValue, writable: true, enumerable: true, configurable: true });
+        }
+      }
+      const lookup: ParamFn = (key, def, min, max, step) => {
+        assertParam(key, def, min, max, step);
+        return Object.hasOwn(spec.paramValues, key) && Number.isFinite(spec.paramValues[key]) ? spec.paramValues[key] : def;
+      };
+      this.compiled.push({ spec, execute: result.execute, lookup, failed: false });
+    }
+  }
+  private recordDiagnostic(id: string, message: string): void {
+    Object.defineProperty(this.diagnostics, id, { value: message, enumerable: true, configurable: true, writable: true });
+  }
+  getRuleDiagnostics(): Record<string, string> { return { ...this.diagnostics }; }
+  getCompiledParamSpecs(): Record<string, RuleParamSpec[]> {
+    return Object.fromEntries(Object.entries(this.paramSpecs).map(([id, specs]) => [id, specs.map(s => ({ ...s }))]));
+  }
+  updateRuleParams(ruleId: string, values: Record<string, number>): void {
+    const rule = this.rules.find(r => r.id === ruleId);
+    if (!rule) return;
+    for (const [key, value] of Object.entries(values)) {
+      if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key) && Number.isFinite(value)) {
+        Object.defineProperty(rule.paramValues, key, { value, writable: true, enumerable: true, configurable: true });
+      }
+    }
+  }
+  setSelection(ids: number[], additive = false): void {
+    if (!additive) this.clearSelection();
+    for (const id of ids) if (Number.isInteger(id) && id >= 0 && id < this.store.count) this.store.selected[id] = 1;
+  }
+  clearSelection(): void { this.store.selected.fill(0); }
+  step(substeps = 1): void {
+    if (!Number.isInteger(substeps) || substeps < 0) throw new RangeError('Substeps must be a non-negative integer');
+    const s = this.store, c = this.config;
+    for (let step = 0; step < substeps; step++) {
+      s.nextMem.set(s.mem.subarray(0, s.count * 4));
+      this.grid.build(s, c.cellSize, c.dim, c.boundary, c.bounds);
+      s.clearAccumulators();
+      for (const rule of this.compiled) {
+        if (!rule.spec.enabled || rule.failed) continue;
+        const scope = rule.spec.scope;
+        for (let id = 0; id < s.count; id++) {
+          if (scope.mode === 'groups' && ((1 << s.group[id]) & scope.groupsMask) === 0) continue;
+          if (scope.mode === 'selected' && s.selected[id] !== 1) continue;
+          if (scope.mode === 'range' && (id < scope.rangeStart || id > scope.rangeEnd)) continue;
+          this.vecPool.reset(); this.cursor.bind(id, c.dim); this.ctx.bind(id, c, this.tick, this.time);
+          try { rule.execute(this.cursor, this.ctx, rule.lookup); }
+          catch (error) {
+            rule.failed = true;
+            this.recordDiagnostic(rule.spec.id, '[RUNTIME ERROR] ' + conciseDiagnostic(error));
+            break;
+          }
+        }
+      }
+      s.mem.set(s.nextMem.subarray(0, s.count * 4));
+      const damping = Math.max(0, 1 - c.damping * c.dt);
+      for (let id = 0; id < s.count; id++) {
+        let x = finite((s.velX[id] + s.accX[id] * c.dt + s.dvX[id]) * damping);
+        let y = finite((s.velY[id] + s.accY[id] * c.dt + s.dvY[id]) * damping);
+        let z = c.dim === 3 ? finite((s.velZ[id] + s.accZ[id] * c.dt + s.dvZ[id]) * damping) : 0;
+        const speed = Math.hypot(x, y, z);
+        if (speed > c.maxSpeed) { const scale = c.maxSpeed / speed; x *= scale; y *= scale; z *= scale; }
+        this.axis(s.posX, s.velX, id, finite(s.posX[id]) + x * c.dt, x, c.bounds.halfW);
+        this.axis(s.posY, s.velY, id, finite(s.posY[id]) + y * c.dt, y, c.bounds.halfH);
+        if (c.dim === 3) this.axis(s.posZ, s.velZ, id, finite(s.posZ[id]) + z * c.dt, z, c.bounds.halfD);
+      }
+      if (c.dim === 2) s.enforce2D();
+      this.tick++; this.time += c.dt;
+    }
+  }
+  private axis(pos: Float32Array, vel: Float32Array, id: number, position: number, velocity: number, half: number): void {
+    position = finite(position); velocity = finite(velocity);
+    const width = half * 2;
+    if (position < -half || position > half) {
+      const section = Math.floor((position + half) / width);
+      const offset = ((position + half) % width + width) % width;
+      if (this.config.boundary === 'wrap') position = offset - half;
+      else {
+        const odd = Math.abs(section % 2) === 1;
+        position = odd ? half - offset : offset - half;
+        velocity *= (odd ? -1 : 1) * Math.pow(0.9, Math.abs(section));
+      }
+    }
+    pos[id] = Number.isFinite(Math.fround(position)) ? position : 0;
+    vel[id] = Number.isFinite(Math.fround(velocity)) ? velocity : 0;
+  }
+  private constrain(): void {
+    const s = this.store, b = this.config.bounds;
+    for (let id = 0; id < s.count; id++) {
+      this.axis(s.posX, s.velX, id, s.posX[id], s.velX[id], b.halfW);
+      this.axis(s.posY, s.velY, id, s.posY[id], s.velY[id], b.halfH);
+      if (this.config.dim === 3) this.axis(s.posZ, s.velZ, id, s.posZ[id], s.velZ[id], b.halfD);
+    }
+    if (this.config.dim === 2) s.enforce2D();
+  }
+  buildSnapshot(fps = 60): FrameSnapshot {
+    const s = this.store, c = this.config;
+    // Physics integration invalidates the pre-step grid, so rebuild for telemetry.
+    this.grid.build(s, c.cellSize, c.dim, c.boundary, c.bounds);
+    const metrics = computeEmergenceMetrics(s, this.grid, 60);
+    const positions = new Float32Array(s.count * 3), colors = new Float32Array(s.count * 3);
+    let selectedCount = 0;
+    for (let id = 0; id < s.count; id++) {
+      positions[id * 3] = s.posX[id]; positions[id * 3 + 1] = s.posY[id]; positions[id * 3 + 2] = c.dim === 3 ? s.posZ[id] : 0;
+      if (s.selected[id] === 1) selectedCount++;
+    }
+    encodeInstanceColors(s, c.colorMode, colors);
+    return { tick: this.tick, dim: c.dim, count: s.count, bounds: { ...c.bounds }, selectedCount,
+      positions, colors, metrics, diagnostics: this.getRuleDiagnostics(), fps: finite(fps) };
+  }
+}
+
+
