@@ -8,7 +8,7 @@ export function defaultWorkspace(): Workspace {
   const preset = PRESETS[0];
   return { presetId: preset.id, config: { ...DEFAULT_WORLD_CONFIG, ...preset.config,
     bounds: { ...DEFAULT_WORLD_CONFIG.bounds, ...preset.config.bounds } },
-  rules: structuredClone(preset.rules) };
+  rules: preset.rules.map(rule => ({ ...rule, scope: { ...rule.scope }, paramValues: { ...rule.paramValues } })) };
 }
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);

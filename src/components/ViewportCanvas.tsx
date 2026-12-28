@@ -51,15 +51,19 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
   const { halfW, halfH, halfD } = bounds;
 
   useEffect(() => {
-    const container = containerRef.current!;
-    const marquee = marqueeRef.current!;
+    const container = containerRef.current;
+    const marquee = marqueeRef.current;
+    if (!container || !marquee) return;
     let renderer: THREE.WebGLRenderer;
     setError(null);
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     } catch {
-      setError('[WEBGL UNAVAILABLE] CHECK BROWSER GRAPHICS SUPPORT');
-      return;
+      try { renderer = new THREE.WebGLRenderer({ antialias: false }); }
+      catch {
+        setError('[WEBGL UNAVAILABLE] CHECK BROWSER GRAPHICS SUPPORT');
+        return;
+      }
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setClearColor('#070b12');
@@ -111,16 +115,17 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
       }
     }
     resetCameraRef.current = fitCamera;
-    function resize(): void {
+    const resize = (): void => {
       const rect = container.getBoundingClientRect();
       width = Math.max(1, rect.width); height = Math.max(1, rect.height);
       renderer.setSize(width, height, false);
       perspective.aspect = width / height; perspective.updateProjectionMatrix();
       updateOrtho();
-    }
+    };
     resize(); fitCamera();
-    const resizeObserver = new ResizeObserver(resize);
-    resizeObserver.observe(container);
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    resizeObserver?.observe(container);
+    if (!resizeObserver) window.addEventListener('resize', resize);
 
     const disposable: { dispose(): void }[] = [];
     function addLines(points: number[], color: number, opacity: number): void {
@@ -167,19 +172,28 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
     scene.add(mesh); disposable.push(geometry, material, mesh);
     let renderedSnapshot: FrameSnapshot | null = null;
     let animationFrame = 0;
+    let active = true;
     function render(): void {
-      const frame = latest.current.snapshot;
-      if (frame !== renderedSnapshot) {
-        renderedSnapshot = frame;
-        mesh.count = frame ? Math.min(capacity, frame.count, Math.floor(frame.positions.length / 3), Math.floor(frame.colors.length / 3)) : 0;
-        if (frame) {
-          mesh.count = writeInstancePositions(mesh.instanceMatrix.array as Float32Array, frame.positions, mesh.count, dim);
-          mesh.instanceColor!.array.set(frame.colors.subarray(0, mesh.count * 3));
-          mesh.instanceMatrix.needsUpdate = true; mesh.instanceColor!.needsUpdate = true;
+      if (!active) return;
+      try {
+        const frame = latest.current.snapshot;
+        if (frame !== renderedSnapshot) {
+          renderedSnapshot = frame;
+          mesh.count = frame ? Math.min(capacity, frame.count, Math.floor(frame.positions.length / 3), Math.floor(frame.colors.length / 3)) : 0;
+          if (frame) {
+            mesh.count = writeInstancePositions(mesh.instanceMatrix.array as Float32Array, frame.positions, mesh.count, dim);
+            mesh.instanceColor!.array.set(frame.colors.subarray(0, mesh.count * 3));
+            mesh.instanceMatrix.needsUpdate = true; mesh.instanceColor!.needsUpdate = true;
+          }
         }
+        if (controls?.enabled) controls.update();
+        renderer.render(scene, camera);
+      } catch {
+        active = false;
+        cancelAnimationFrame(animationFrame);
+        setError('[WEBGL FAULT] RENDERING HALTED');
+        return;
       }
-      if (controls?.enabled) controls.update();
-      renderer.render(scene, camera);
       animationFrame = requestAnimationFrame(render);
     }
     animationFrame = requestAnimationFrame(render);
@@ -192,12 +206,12 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
       return { x: event.clientX - rect.left, y: event.clientY - rect.top };
     }
     function updateControls(): void { if (controls) controls.enabled = !shiftHeld && drag?.mode !== 'select'; }
-    function showMarquee(x: number, y: number): void {
+    const showMarquee = (x: number, y: number): void => {
       if (!drag) return;
       Object.assign(marquee.style, { display: 'block', left: `${Math.min(drag.x, x)}px`, top: `${Math.min(drag.y, y)}px`,
         width: `${Math.abs(x - drag.x)}px`, height: `${Math.abs(y - drag.y)}px` });
-    }
-    function pointerDown(event: PointerEvent): void {
+    };
+    const pointerDown = (event: PointerEvent): void => {
       if (event.button !== 0 || drag) return;
       container.focus({ preventScroll: true });
       shiftHeld = event.shiftKey;
@@ -209,7 +223,7 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
         canvas.setPointerCapture(event.pointerId);
         event.preventDefault(); event.stopImmediatePropagation();
       }
-    }
+    };
     function pointerMove(event: PointerEvent): void {
       if (!drag || drag.pointerId !== event.pointerId) return;
       const { x, y } = point(event);
@@ -222,7 +236,7 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
       drag.lastX = x; drag.lastY = y;
       event.preventDefault(); event.stopImmediatePropagation();
     }
-    function endDrag(event: PointerEvent, select: boolean): void {
+    const endDrag = (event: PointerEvent, select: boolean): void => {
       if (!drag || drag.pointerId !== event.pointerId) return;
       const previous = drag;
       drag = null; marquee.style.display = 'none'; updateControls();
@@ -241,7 +255,7 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
         }, { minX: previous.x, minY: previous.y, maxX: x, maxY: y });
         latest.current.onBoxSelect(ids, event.ctrlKey || event.metaKey);
       }
-    }
+    };
     const pointerUp = (event: PointerEvent) => endDrag(event, true);
     const pointerCancel = (event: PointerEvent) => endDrag(event, false);
     function wheel(event: WheelEvent): void {
@@ -251,19 +265,19 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
       orthographic.zoom = THREE.MathUtils.clamp(orthographic.zoom * Math.exp(-delta * 0.001), 0.25, 6);
       orthographic.updateProjectionMatrix();
     }
-    function keyDown(event: KeyboardEvent): void {
+    const keyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Shift') { shiftHeld = true; updateControls(); }
       if (event.key === 'Escape' && container.contains(document.activeElement)) latest.current.onClearSelection?.();
-    }
+    };
     function keyUp(event: KeyboardEvent): void {
       if (event.key === 'Shift') { shiftHeld = false; updateControls(); }
     }
-    function blur(): void {
+    const blur = (): void => {
       shiftHeld = false;
       const pointerId = drag?.pointerId;
       drag = null; marquee.style.display = 'none'; updateControls();
       if (pointerId !== undefined && canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
-    }
+    };
     // Capture phase intercepts selection before OrbitControls sees pointer events.
     canvas.addEventListener('pointerdown', pointerDown, true);
     canvas.addEventListener('pointermove', pointerMove, true);
@@ -275,7 +289,10 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
     window.addEventListener('keydown', keyDown); window.addEventListener('keyup', keyUp); window.addEventListener('blur', blur);
 
     return () => {
-      cancelAnimationFrame(animationFrame); resizeObserver.disconnect(); blur();
+      active = false;
+      cancelAnimationFrame(animationFrame); resizeObserver?.disconnect();
+      window.removeEventListener('resize', resize);
+      try { blur(); } catch { /* Pointer capture may already be lost */ }
       canvas.removeEventListener('pointerdown', pointerDown, true);
       canvas.removeEventListener('pointermove', pointerMove, true);
       canvas.removeEventListener('pointerup', pointerUp, true);
@@ -283,9 +300,14 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
       canvas.removeEventListener('lostpointercapture', pointerCancel);
       canvas.removeEventListener('wheel', wheel); canvas.removeEventListener('dblclick', fitCamera);
       window.removeEventListener('keydown', keyDown); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', blur);
-      controls?.dispose();
-      for (const resource of disposable) resource.dispose();
-      scene.clear(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove();
+      try { controls?.dispose(); } catch { /* Controls may already be detached */ }
+      for (const resource of disposable) {
+        try { resource.dispose(); } catch { /* Continue releasing remaining resources */ }
+      }
+      scene.clear();
+      try { renderer.dispose(); } catch { /* Context may already be lost */ }
+      try { renderer.forceContextLoss(); } catch { /* Context loss may be unsupported */ }
+      canvas.remove();
       resetCameraRef.current = () => {};
     };
   }, [dim, halfW, halfH, halfD]);

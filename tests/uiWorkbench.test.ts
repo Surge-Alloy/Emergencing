@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
+import { createRequire } from 'node:module';
+import { createRoot } from 'react-dom/client';
+import * as THREE from 'three';
+import { ViewportCanvas } from '../src/components/ViewportCanvas';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CompletionContext } from '@codemirror/autocomplete';
 import { EditorSelection, EditorState, Transaction } from '@codemirror/state';
@@ -7,6 +11,7 @@ import type { TransactionSpec } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import type { EditorView } from '@codemirror/view';
 import App from '../src/App';
+import { ErrorBoundary, installWindowFaultHandlers, sanitizeFaultText } from '../src/components/ErrorBoundary';
 import { applyRuleKeymap, PARTICLE_COMPLETIONS, particleCompletions, syncEditorValue } from '../src/components/CodeEditor';
 import { API_EXAMPLES, GROUP_COLORS, NEW_RULE_CODE } from '../src/components/RuleWorkbench';
 import { SampleHistory, MetricsPanel } from '../src/components/MetricsPanel';
@@ -17,7 +22,23 @@ import { PRESETS } from '../src/presets/presets';
 import { ParticleStore } from '../src/engine/particleStore';
 import { encodeInstanceColors } from '../src/engine/metrics';
 
-afterEach(() => { vi.unstubAllGlobals(); });
+vi.mock('three', async importOriginal => ({
+  ...await importOriginal<typeof import('three')>(), WebGLRenderer: vi.fn(),
+}));
+
+// Keep this suite in the node environment and opt into a DOM only for mount tests
+const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
+  JSDOM: new (html: string) => { window: Window & typeof globalThis };
+};
+function faultTestDom() {
+  const dom = new JSDOM('<div id="root"></div>');
+  vi.stubGlobal('window', dom.window);
+  vi.stubGlobal('document', dom.window.document);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  return { window: dom.window, container: dom.window.document.getElementById('root')! };
+}
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('editor API and shortcuts', () => {
   it('offers every documented particle API completion, with ASCII copy', () => {
     const expected = {
@@ -108,8 +129,10 @@ describe('workspace restoration', () => {
     workspace.rules = [];
     expect(parseWorkspace(JSON.stringify(workspace))).toEqual(workspace);
   });
-  it('clones defaults without mutating presets', () => {
+  it('clones defaults without structuredClone or mutating presets', () => {
+    vi.stubGlobal('structuredClone', undefined);
     const workspace = defaultWorkspace();
+    workspace.rules[0].paramValues.cohesion = 99;
     workspace.rules[0].code = 'p.damp(1);'; workspace.rules[0].scope.mode = 'selected';
     workspace.config.bounds.halfW = 99;
     expect(defaultWorkspace().rules).toEqual(PRESETS[0].rules);
@@ -231,5 +254,225 @@ describe('server-renderable UI shell', () => {
     expect(html.match(/<canvas /g)).toHaveLength(4);
     expect(html).toContain('last 240 simulation samples'); expect(html).toContain('max="2.5"');
     expect(html).toContain('min="20"'); expect(html).toContain('max="400"'); expect(html).toContain('[RESEED]');
+  });
+});
+
+describe('visible runtime fault recovery', () => {
+  it('sanitizes every forbidden separator and trailing periods on every line', () => {
+    const input = 'Shader\u00B7\u2022\u2219\u30FB\u2027failed\u3002...  \n  at render...\nlast line.';
+    const clean = sanitizeFaultText(input);
+    expect(clean).toBe('Shader/////failed  \n  at render\nlast line');
+    expect(clean).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]/u);
+    expect(clean.split('\n').every(line => !/\.\s*$/.test(line))).toBe(true);
+    expect(sanitizeFaultText(new Error('Context\u2022lost.'))).toBe('Error: Context/lost');
+    expect(sanitizeFaultText(42)).toBe('42');
+    expect(sanitizeFaultText(null)).toBe('null');
+    expect(sanitizeFaultText(undefined)).toBe('undefined');
+    expect(sanitizeFaultText({ toString() { throw new Error('No conversion'); } })).toBe('UNKNOWN RUNTIME EXCEPTION');
+  });
+
+  it('catches a throwing child in StrictMode, shows a sanitized bounded stack and retries', async () => {
+    const { window, container } = faultTestDom();
+    const root = createRoot(container, { onCaughtError: vi.fn() });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const caught = vi.spyOn(ErrorBoundary.prototype, 'componentDidCatch');
+    const fault = new Error('Shader\u2022failed\u3002...');
+    fault.name = 'Type\u00B7Error';
+    fault.stack = [fault.toString(), ...Array.from({ length: 20 }, (_, index) => `  at frame${index}\u2219pass...`)].join('\n');
+    let broken = true;
+    function ThrowingChild() {
+      if (broken) throw fault;
+      return createElement('div', null, '[VIEWPORT RECOVERED]');
+    }
+    try {
+      await act(() => root.render(createElement(StrictMode, null,
+        createElement(ErrorBoundary, { label: 'VIEWPORT', children: createElement(ThrowingChild) }))));
+      const panel = container.querySelector('section[role="alert"]')!;
+      expect(panel.getAttribute('aria-label')).toBe('Runtime fault VIEWPORT');
+      expect(panel.textContent).toContain('[RUNTIME FAULT // VIEWPORT]');
+      expect(panel.textContent).toContain('Type/Error: Shader/failed');
+      const stack = panel.querySelector('pre')!.textContent!;
+      expect(stack.split('\n')).toHaveLength(12);
+      expect(stack).toContain('at frame10/pass');
+      expect(stack).not.toContain('at frame11');
+      expect(panel.textContent).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]/u);
+      expect(stack).not.toMatch(/\.\s*$/m);
+      expect(caught).toHaveBeenCalledWith(fault, expect.objectContaining({ componentStack: expect.any(String) }));
+      expect(logged).toHaveBeenCalled();
+      broken = false;
+      await act(() => panel.querySelector('button')!.click());
+      expect(container.textContent).toBe('[VIEWPORT RECOVERED]');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally { await act(() => root.unmount()); window.close(); }
+  });
+
+  it('normalizes non-Error throws and supplies a summary for an empty error message', () => {
+    const boundary = new ErrorBoundary({ label: 'EDITOR', children: null });
+    boundary.state = ErrorBoundary.getDerivedStateFromError('Editor\u2027failed...');
+    let html = renderToStaticMarkup(boundary.render());
+    expect(html).toContain('[RUNTIME FAULT // EDITOR]');
+    expect(html).toContain('Editor/failed');
+    const error = new Error(''); error.stack = undefined;
+    boundary.state = ErrorBoundary.getDerivedStateFromError(error);
+    html = renderToStaticMarkup(boundary.render());
+    expect(html).toContain('UNKNOWN RUNTIME EXCEPTION');
+    expect(html).not.toContain('<pre>');
+    error.name = 'TypeError...'; error.message = '\u3002...';
+    html = renderToStaticMarkup(boundary.render());
+    expect(html).toContain('TypeError: UNKNOWN RUNTIME EXCEPTION');
+  });
+
+  it.each(['error', 'unhandledrejection'] as const)('shows uncaught %s and stack text without replacing a mounted UI', type => {
+    const { window, container } = faultTestDom();
+    const remove = installWindowFaultHandlers(container, window);
+    const fault = new Error('Context\u00B7lost\u3002...');
+    fault.stack = 'Error: Context\u2022lost.\n  at draw\u30FBframe...';
+    const dispatch = () => {
+      if (type === 'error') window.dispatchEvent(new window.ErrorEvent(type, { error: fault }));
+      else window.dispatchEvent(Object.assign(new window.Event(type), { reason: fault }));
+    };
+    try {
+      for (const initial of ['', '   ', '<span></span>', 'text without child elements']) {
+        container.innerHTML = initial;
+        dispatch();
+        const panel = container.querySelector('pre[role="alert"]')!;
+        expect(panel.className).toBe('runtime-fault');
+        expect(panel.textContent).toContain('[RUNTIME FAULT // WINDOW]');
+        expect(panel.textContent).toContain('Context/lost');
+        expect(panel.textContent).toContain('at draw/frame');
+        expect(panel.textContent).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/mu);
+      }
+      container.innerHTML = '<main>[MOUNTED UI]</main>';
+      dispatch();
+      expect(container.innerHTML).toBe('<main>[MOUNTED UI]</main>');
+      remove();
+      container.replaceChildren();
+      dispatch();
+      expect(container.childElementCount).toBe(0);
+    } finally { remove(); window.close(); }
+  });
+
+  it('uses error messages when no Error is supplied and inserts diagnostics as text, not HTML', () => {
+    const { window, container } = faultTestDom();
+    const remove = installWindowFaultHandlers(container);
+    try {
+      window.dispatchEvent(new window.ErrorEvent('error', { message: '<script>bad()</script>\u2027blocked.' }));
+      expect(container.querySelector('script')).toBeNull();
+      expect(container.querySelector('pre')!.textContent).toContain('<script>bad()</script>/blocked');
+    } finally { remove(); window.close(); }
+  });
+
+  it('deactivates listeners even when an injected window exposes only addEventListener', () => {
+    const { window, container } = faultTestDom();
+    const listeners: Record<string, EventListenerOrEventListenerObject> = {};
+    const remove = installWindowFaultHandlers(container, {
+      addEventListener: ((type: string, listener: EventListenerOrEventListenerObject) => { listeners[type] = listener; }) as Window['addEventListener'],
+    });
+    remove();
+    (listeners.error as EventListener)(new window.ErrorEvent('error', { message: 'After disposal' }));
+    expect(container.childElementCount).toBe(0);
+    window.close();
+  });
+});
+
+describe('headless StrictMode canvas lifecycle', () => {
+  it.each(['missing', 'throwing'] as const)('keeps metrics mounted with a %s 2D context and no ResizeObserver', async mode => {
+    const { window, container } = faultTestDom();
+    vi.stubGlobal('ResizeObserver', undefined);
+    vi.spyOn(window.HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+      if (mode === 'throwing') throw new Error('Canvas unavailable');
+      return null;
+    });
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(createElement(StrictMode, null, createElement(MetricsPanel,
+        { config: defaultWorkspace().config, snapshot: null, onConfig: vi.fn() }))));
+      expect(container.querySelectorAll('canvas')).toHaveLength(4);
+      expect(container.textContent).toContain('POLARIZATION');
+    } finally { await act(() => root.unmount()); window.close(); }
+  });
+
+  it('skips invalid sizes and reuses unchanged sparkline backing stores across samples', async () => {
+    const { window, container } = faultTestDom();
+    vi.stubGlobal('ResizeObserver', undefined);
+    const context = { setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn() };
+    vi.spyOn(window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    const rect = vi.spyOn(window.HTMLCanvasElement.prototype, 'getBoundingClientRect');
+    const widthSet = vi.spyOn(window.HTMLCanvasElement.prototype, 'width', 'set');
+    const heightSet = vi.spyOn(window.HTMLCanvasElement.prototype, 'height', 'set');
+    const root = createRoot(container);
+    const client = new (await import('../src/worker/simClient')).SimClient({ count: 0 });
+    const render = async (width: number, height: number) => {
+      rect.mockReturnValue(new window.DOMRect(0, 0, width, height));
+      client.stepOnce();
+      await act(() => root.render(createElement(StrictMode, null, createElement(MetricsPanel,
+        { config: client.getState().config, snapshot: client.getState().snapshot, onConfig: vi.fn() }))));
+    };
+    try {
+      for (const [width, height] of [[0, 48], [120, 0], [NaN, 48], [120, Infinity]]) await render(width, height);
+      expect(context.clearRect).not.toHaveBeenCalled();
+      expect(widthSet).not.toHaveBeenCalled();
+      expect(heightSet).not.toHaveBeenCalled();
+      await render(120, 48);
+      expect(widthSet).toHaveBeenCalledTimes(4);
+      expect(heightSet).toHaveBeenCalledTimes(4);
+      widthSet.mockClear(); heightSet.mockClear(); context.clearRect.mockClear();
+      await render(120, 48);
+      expect(context.clearRect).toHaveBeenCalledTimes(4);
+      expect(widthSet).not.toHaveBeenCalled();
+      expect(heightSet).not.toHaveBeenCalled();
+    } finally { client.dispose(); await act(() => root.unmount()); window.close(); }
+  });
+
+  it('retries software GL, remounts after lost-context cleanup and halts a faulty frame', async () => {
+    const { window, container } = faultTestDom();
+    vi.stubGlobal('ResizeObserver', undefined);
+    const pending = new Map<number, FrameRequestCallback>();
+    let sequence = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { pending.set(++sequence, callback); return sequence; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => pending.delete(id));
+    const renderers: { domElement: HTMLCanvasElement; render: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; forceContextLoss: ReturnType<typeof vi.fn> }[] = [];
+    const construct = vi.mocked(THREE.WebGLRenderer).mockClear().mockImplementation(function (options) {
+      if (options?.antialias) throw new Error('High performance GL unavailable');
+      const renderer = { domElement: window.document.createElement('canvas'),
+        setPixelRatio: vi.fn(), setClearColor: vi.fn(), setSize: vi.fn(),
+        render: vi.fn(() => { throw new Error('Shader fault'); }),
+        dispose: vi.fn(() => { throw new Error('Context already lost'); }),
+        forceContextLoss: vi.fn(() => { throw new Error('Context already lost'); }) };
+      renderers.push(renderer);
+      return renderer as unknown as THREE.WebGLRenderer;
+    });
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(createElement(StrictMode, null, createElement(ViewportCanvas,
+        { snapshot: null, dim: 2, bounds: defaultWorkspace().config.bounds, onBoxSelect: vi.fn() }))));
+      expect(construct.mock.calls.map(([options]) => options)).toEqual([
+        { antialias: true, powerPreference: 'high-performance' }, { antialias: false },
+        { antialias: true, powerPreference: 'high-performance' }, { antialias: false },
+      ]);
+      expect(renderers[0].dispose).toHaveBeenCalledOnce();
+      expect(renderers[0].forceContextLoss).toHaveBeenCalledOnce();
+      expect(container.querySelectorAll('canvas')).toHaveLength(1);
+      expect(pending.size).toBe(1);
+      const [id, frame] = [...pending][0];
+      await act(() => { pending.delete(id); frame(0); });
+      expect(container.textContent).toContain('[WEBGL FAULT] RENDERING HALTED');
+      expect(pending.size).toBe(0);
+      expect(renderers[1].render).toHaveBeenCalledOnce();
+    } finally { await act(() => root.unmount()); window.close(); }
+    expect(renderers[1].dispose).toHaveBeenCalledOnce();
+    expect(renderers[1].forceContextLoss).toHaveBeenCalledOnce();
+    expect(container.querySelectorAll('canvas')).toHaveLength(0);
+  });
+
+  it('shows a visible status when both WebGL renderer attempts fail', async () => {
+    const { window, container } = faultTestDom();
+    vi.mocked(THREE.WebGLRenderer).mockImplementation(() => { throw new Error('No GL context'); });
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(createElement(StrictMode, null, createElement(ViewportCanvas,
+        { snapshot: null, dim: 2, bounds: defaultWorkspace().config.bounds, onBoxSelect: vi.fn() }))));
+      expect(container.querySelector('[role="status"]')!.textContent).toBe('[WEBGL UNAVAILABLE] CHECK BROWSER GRAPHICS SUPPORT');
+    } finally { await act(() => root.unmount()); window.close(); }
   });
 });

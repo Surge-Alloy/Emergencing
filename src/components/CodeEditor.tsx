@@ -58,13 +58,17 @@ export function CodeEditor({ value, onChange, onApply, height = 220 }: CodeEdito
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const callbacks = useRef({ onChange, onApply });
-  const initialValue = useRef(value);
+  const valueRef = useRef(value);
+  valueRef.current = value;
   const syncing = useRef(false);
   callbacks.current = { onChange, onApply };
 
   useEffect(() => {
+    const parent = host.current;
+    if (!parent) return;
+    parent.replaceChildren();
     const view = new EditorView({
-      parent: host.current!, doc: initialValue.current,
+      parent, doc: valueRef.current,
       extensions: [basicSetup, javascript(), oneDark,
         autocompletion({ override: [particleCompletions] }),
         applyRuleKeymap(() => callbacks.current.onApply()),

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { RuleParamSpec, RuleScope, RuleSpec } from '../engine/types';
+import { ErrorBoundary } from './ErrorBoundary';
 import { CodeEditor, PARTICLE_COMPLETIONS } from './CodeEditor';
 import { formatValue } from '../format';
 
@@ -80,7 +81,7 @@ function RuleCard({ rule, count, diagnostic, specs, onChangeRule, onDeleteRule, 
           value={rule.scope.rangeEnd} onChange={event => { const end = clampId(event.target.value); scope({ rangeEnd: end, rangeStart: Math.min(end, rule.scope.rangeStart) }); }} /></label>
       </div>}
     </div>
-    <CodeEditor value={draft} onChange={change} onApply={apply} />
+    <ErrorBoundary label="EDITOR"><CodeEditor value={draft} onChange={change} onApply={apply} /></ErrorBoundary>
     <button className="apply-button" onClick={apply}>[APPLY RULE / CTRL+ENTER]</button>
     {diagnostic && <div className="diagnostic" role="alert">{diagnostic}</div>}
     {specs.length > 0 && <section className="parameters" aria-label="Live rule parameters">

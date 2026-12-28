@@ -3,6 +3,7 @@ import type { RuleSpec, WorldConfig } from './engine/types';
 import { SimClient } from './worker/simClient';
 import { PRESETS } from './presets/presets';
 import { TopBar } from './components/TopBar';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ViewportCanvas } from './components/ViewportCanvas';
 import { RuleWorkbench, NEW_RULE_CODE } from './components/RuleWorkbench';
 import { MetricsPanel } from './components/MetricsPanel';
@@ -19,13 +20,14 @@ export default function App() {
   const clientRef = useRef<SimClient | null>(null);
 
   useEffect(() => {
+    let active = true;
     const client = new SimClient(initial.config);
     clientRef.current = client;
     client.setRules(initial.rules);
-    const unsubscribe = client.subscribe(setState);
+    const unsubscribe = client.subscribe(next => { if (active) setState(next); });
     client.setPlaying(true);
     setState(client.getState());
-    return () => { unsubscribe(); client.dispose(); clientRef.current = null; };
+    return () => { active = false; unsubscribe(); client.dispose(); clientRef.current = null; };
   }, [initial]);
 
   // Compare serialized workspace content, not frame object identity, before saving
@@ -71,7 +73,9 @@ export default function App() {
   };
   const onAddRule = () => run(client => {
     const rules = client.getState().rules;
-    client.setRules([...rules, { id: `custom-${crypto.randomUUID()}`, name: 'Custom Particle Rule', enabled: true,
+    const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    client.setRules([...rules, { id: `custom-${id}`, name: 'Custom Particle Rule', enabled: true,
       language: 'js', scope: { mode: 'all', groupsMask: 15, rangeStart: 0, rangeEnd: Math.max(0, state.config.count - 1) },
       code: NEW_RULE_CODE, paramValues: {} }]);
   });
@@ -85,9 +89,9 @@ export default function App() {
         <div className="viewport-heading"><span className="status-light" /><span>[LIVE FIELD] {state.config.dim}D / Y-UP</span>
           <span className="muted">SYNCHRONOUS RULE ENGINE</span></div>
         {storageWarning && <div className="storage-warning" role="status">{storageWarning}</div>}
-        <div className="viewport-content"><ViewportCanvas snapshot={state.snapshot} dim={state.config.dim} bounds={state.config.bounds}
+        <div className="viewport-content"><ErrorBoundary label="VIEWPORT"><ViewportCanvas snapshot={state.snapshot} dim={state.config.dim} bounds={state.config.bounds}
           onBoxSelect={(ids, additive) => run(client => client.selectParticles(ids, additive))}
-          onClearSelection={() => run(client => client.clearSelection())} /></div>
+          onClearSelection={() => run(client => client.clearSelection())} /></ErrorBoundary></div>
       </div>
       <MetricsPanel key={`${workspaceEpoch}:${state.config.seed}:${state.config.dim}:${state.config.count}`}
         snapshot={state.snapshot} config={state.config} onConfig={onConfig} />
