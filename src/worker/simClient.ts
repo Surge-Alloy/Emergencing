@@ -53,7 +53,13 @@ export class SimClient {
   private frameTimer: ReturnType<typeof setTimeout> | undefined;
   private lastMessageAt = 0;
   private pendingResponses = new Set<'snapshot' | 'rulesMeta'>();
-  private get watchdogTimeout(): number { return this.playing ? Math.max(TIMEOUT, this.intervalMs() * 2 + 200) : TIMEOUT; }
+  private get watchdogTimeout(): number {
+    // Shader compilation and dense, full-resolution telemetry can exceed the small JS watchdog
+    const gpu = this.config.computeBackend !== 'cpu' && typeof navigator !== 'undefined' && navigator.gpu &&
+      !this.rules.some(rule => rule.enabled && rule.language === 'js');
+    const budget = Math.max(gpu ? 10000 : TIMEOUT, TIMEOUT * (this.config.count / 8192) ** 2);
+    return this.playing ? Math.max(budget, this.intervalMs() * 2 + 200) : budget;
+  }
   private get awaitingResponse(): boolean { return this.pendingResponses.size > 0; }
   private ruleEditOrder: string[] = [];
   private recoveryDiagnostics: Record<string, string> = {};

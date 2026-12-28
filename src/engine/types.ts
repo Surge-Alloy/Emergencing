@@ -1,3 +1,9 @@
+export const MAX_PARTICLES = 65536;
+export type ComputeBackend = 'auto' | 'webgpu' | 'cpu';
+export type ActiveBackend = 'webgpu' | 'cpu';
+export type RenderStyle = 'glow' | 'solid';
+export const DEFAULT_BACKEND_OPTIONS = { computeBackend: 'auto', renderStyle: 'glow' } as const;
+
 export type Dimension = 2 | 3;
 export type BoundaryMode = 'wrap' | 'bounce';
 export type ColorMode = 'group' | 'speed' | 'density' | 'rule';
@@ -23,6 +29,8 @@ export interface WorldBounds {
 
 // The plan leaves WorldConfig fields implicit; keep simulation settings together.
 export interface WorldConfig {
+  computeBackend?: ComputeBackend;
+  renderStyle?: RenderStyle;
   dim: Dimension;
   count: number;
   seed: number;
@@ -75,6 +83,8 @@ export interface EmergenceMetrics {
 }
 
 export interface FrameSnapshot {
+  activeBackend?: ActiveBackend;
+  backendNote?: string;
   tick: number;
   dim: Dimension;
   count: number;

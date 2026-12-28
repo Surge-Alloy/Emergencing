@@ -112,7 +112,7 @@ export default function App() {
         <div className="viewport-heading"><span className="status-light" /><span>[实时场域] {state.config.dim}D / Y轴向上</span>
           <span className="muted">同步双缓冲规则引擎</span></div>
         {storageWarning && <div className="storage-warning" role="status">{storageWarning}</div>}
-        <div className="viewport-content"><ErrorBoundary label="视口"><ViewportCanvas snapshot={state.snapshot} dim={state.config.dim} bounds={state.config.bounds}
+        <div className="viewport-content"><ErrorBoundary label="视口"><ViewportCanvas renderStyle={state.config.renderStyle} snapshot={state.snapshot} dim={state.config.dim} bounds={state.config.bounds}
           onBoxSelect={(ids, additive) => run(client => client.selectParticles(ids, additive))}
           onClearSelection={() => run(client => client.clearSelection())} /></ErrorBoundary></div>
       </div>

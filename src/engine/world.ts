@@ -1,6 +1,6 @@
 import { ParticleStore } from './particleStore';
 import { SpatialHashGrid } from './spatialGrid';
-import { DEFAULT_GROUPS, type FrameSnapshot, type RuleParamSpec, type RuleSpec, type WorldConfig } from './types';
+import { DEFAULT_BACKEND_OPTIONS, DEFAULT_GROUPS, type FrameSnapshot, type RuleParamSpec, type RuleSpec, type WorldConfig } from './types';
 import { validGroups } from './groups';
 import { VecPool } from './vecPool';
 import { computeEmergenceMetrics, encodeInstanceColors } from './metrics';
@@ -10,12 +10,17 @@ import type { ExecutableRuleFn, ParamFn } from '../rules/types';
 import { conciseDiagnostic, assertParam } from '../rules/jsCompiler';
 
 export const DEFAULT_WORLD_CONFIG: Readonly<WorldConfig> = Object.freeze({
+  ...DEFAULT_BACKEND_OPTIONS,
   dim: 2, count: 1800, seed: 42, bounds: Object.freeze({ halfW: 320, halfH: 220, halfD: 220 }),
   boundary: 'wrap', dt: 1 / 60, damping: 0.04, maxSpeed: 180, initialSpeed: 28, cellSize: 45, colorMode: 'group',
   groups: DEFAULT_GROUPS, spawnLayout: 'random', ticksPerSecond: 60,
 });
-interface ActiveRule {
+export interface CompiledRule {
   spec: RuleSpec;
+  params: RuleParamSpec[];
+  transpiledWgsl?: string;
+}
+interface ActiveRule extends CompiledRule {
   execute: ExecutableRuleFn;
   lookup: ParamFn;
   failed: boolean;
@@ -33,6 +38,15 @@ export class SimulationWorld {
   private readonly motionB = new Float32Array(this.store.capacity);
   private readonly motionColor = new Uint8Array(this.store.capacity);
   private readonly motionScale = new Float32Array(this.store.capacity).fill(1);
+  // Host writes invalidate the resident GPU copy, not the shader cache
+  private revision = 0;
+  private gpuFrame = false;
+  private fallbackNote?: string;
+  get hostRevision(): number { return this.revision; }
+  get compiledRules(): readonly CompiledRule[] { return this.compiled; }
+  get hasEnabledJs(): boolean { return this.rules.some(r => r.enabled && r.language === 'js'); }
+  get hasCompileFailure(): boolean { return this.rules.some(r => r.enabled && Object.hasOwn(this.diagnostics, r.id)); }
+  private invalidateFrame(): void { this.gpuFrame = false; this.fallbackNote = undefined; }
   tick = 0;
   time = 0;
   private config: WorldConfig;
@@ -50,6 +64,11 @@ export class SimulationWorld {
   setConfig(partial: Partial<WorldConfig>): void {
     const old = this.config;
     const next: WorldConfig = { ...old, ...partial, bounds: Object.freeze({ ...old.bounds, ...partial.bounds }), groups: (partial.groups ?? old.groups).map(g => ({ ...g })) };
+    next.computeBackend ??= DEFAULT_BACKEND_OPTIONS.computeBackend;
+    next.renderStyle ??= DEFAULT_BACKEND_OPTIONS.renderStyle;
+    if (!['cpu', 'auto', 'webgpu'].includes(next.computeBackend) || !['solid', 'glow'].includes(next.renderStyle)) {
+      throw new RangeError('计算后端或渲染样式无效');
+    }
     if (next.dim !== 2 && next.dim !== 3) throw new RangeError('空间维度必须为 2 或 3');
     if (!Number.isInteger(next.count) || next.count < 0 || next.count > this.store.capacity) throw new RangeError('粒子数量超出容量范围');
     if (!Number.isFinite(next.seed)) throw new RangeError('种子必须是有限数');
@@ -65,6 +84,7 @@ export class SimulationWorld {
     if (!['random', 'grid', 'dam'].includes(next.spawnLayout)) throw new RangeError('初始布局无效');
     if (!Number.isFinite(next.ticksPerSecond) || next.ticksPerSecond < 1 || next.ticksPerSecond > 120) throw new RangeError('演化步频须为 1 到 120');
     this.config = next;
+    this.invalidateFrame(); this.revision++;
     const rebuild = next.count !== old.count || next.seed !== old.seed || next.spawnLayout !== old.spawnLayout ||
       (next.spawnLayout === 'grid' && (next.dim !== old.dim || !!partial.bounds));
     if (rebuild) this.reset();
@@ -77,6 +97,7 @@ export class SimulationWorld {
     if (partial.bounds || partial.boundary) this.constrain();
   }
   reset(): void {
+    this.invalidateFrame(); this.revision++;
     const c = this.config;
     this.store.resetSeeded(c.count, c.seed, c.dim, c.bounds, c.initialSpeed, c.groups, c.spawnLayout);
     this.motionColor.fill(0); this.motionScale.fill(1);
@@ -85,6 +106,7 @@ export class SimulationWorld {
     for (const rule of this.compiled) { rule.failed = false; delete this.diagnostics[rule.spec.id]; }
   }
   setRules(rules: RuleSpec[]): void {
+    this.invalidateFrame();
     const previous = new Map(this.rules.map(r => [r.id, r.paramValues]));
     this.compiled = []; this.diagnostics = {}; this.paramSpecs = {};
     this.rules = rules.map(input => ({ ...input, scope: { ...input.scope }, paramValues: {
@@ -103,7 +125,7 @@ export class SimulationWorld {
         assertParam(key, def, min, max, step);
         return Object.hasOwn(spec.paramValues, key) && Number.isFinite(spec.paramValues[key]) ? spec.paramValues[key] : def;
       };
-      this.compiled.push({ spec, execute: result.execute, lookup, failed: false });
+      this.compiled.push({ spec, params: result.params, transpiledWgsl: result.transpiledWgsl, execute: result.execute, lookup, failed: false });
     }
   }
   private recordDiagnostic(id: string, message: string): void {
@@ -114,6 +136,7 @@ export class SimulationWorld {
     return Object.fromEntries(Object.entries(this.paramSpecs).map(([id, specs]) => [id, specs.map(s => ({ ...s }))]));
   }
   updateRuleParams(ruleId: string, values: Record<string, number>): void {
+    this.invalidateFrame();
     const rule = this.rules.find(r => r.id === ruleId);
     if (!rule) return;
     for (const [key, value] of Object.entries(values)) {
@@ -123,13 +146,15 @@ export class SimulationWorld {
     }
   }
   setSelection(ids: number[], additive = false): void {
-    if (!additive) this.clearSelection();
+    this.invalidateFrame(); this.revision++;
+    if (!additive) this.store.selected.fill(0);
     for (const id of ids) if (Number.isInteger(id) && id >= 0 && id < this.store.count) this.store.selected[id] = 1;
   }
-  clearSelection(): void { this.store.selected.fill(0); }
+  clearSelection(): void { this.setSelection([]); }
   step(substeps = 1): void {
     if (!Number.isInteger(substeps) || substeps < 0) throw new RangeError('子步数须为非负整数');
     const s = this.store, c = this.config;
+    if (substeps > 0) { this.invalidateFrame(); this.revision++; }
     for (let step = 0; step < substeps; step++) {
       s.hasCustomColor.fill(0, 0, s.count); s.scale.fill(1, 0, s.count);
       this.grid.build(s, c.cellSize, c.dim, c.boundary, c.bounds);
@@ -141,8 +166,7 @@ export class SimulationWorld {
         this.evaluateRule(rule, false);
         s.mem.set(s.nextMem.subarray(0, s.count * 4));
       }
-      this.motionR.set(s.customR); this.motionG.set(s.customG); this.motionB.set(s.customB);
-      this.motionColor.set(s.hasCustomColor); this.motionScale.set(s.scale);
+      this.saveMotionVisuals();
       const damping = Math.max(0, 1 - c.damping * c.dt);
       for (let id = 0; id < s.count; id++) {
         let x = finite((s.velX[id] + s.accX[id] * c.dt + s.dvX[id]) * damping);
@@ -171,10 +195,53 @@ export class SimulationWorld {
       }
     }
   }
+  private saveMotionVisuals(): void {
+    const s = this.store;
+    this.motionR.set(s.customR.subarray(0, s.count)); this.motionG.set(s.customG.subarray(0, s.count));
+    this.motionB.set(s.customB.subarray(0, s.count)); this.motionColor.set(s.hasCustomColor.subarray(0, s.count));
+    this.motionScale.set(s.scale.subarray(0, s.count));
+  }
+  /** Commit only after every pass and the complete readback succeeded */
+  commitGpuFrame(data: Float32Array, hasColorPass: boolean): void {
+    const s = this.store, stride = s.count * 4;
+    if (data.length < stride * (hasColorPass ? 5 : 4)) throw new Error('计算结果缓冲区不完整');
+    s.mem.set(data.subarray(2 * stride, 3 * stride));
+    s.nextMem.set(s.mem.subarray(0, stride));
+    const readVisuals = (offset: number) => {
+      for (let i = 0; i < s.count; i++, offset += 4) {
+        const custom = data[offset] >= 0;
+        s.hasCustomColor[i] = custom ? 1 : 0;
+        s.customR[i] = custom ? data[offset] : 0;
+        s.customG[i] = data[offset + 1]; s.customB[i] = data[offset + 2];
+        s.scale[i] = data[offset + 3];
+      }
+    };
+    for (let i = 0; i < s.count; i++) {
+      const at = i * 4, v = stride + at;
+      s.posX[i] = data[at]; s.posY[i] = data[at + 1]; s.posZ[i] = data[at + 2];
+      s.velX[i] = data[v]; s.velY[i] = data[v + 1]; s.velZ[i] = data[v + 2];
+    }
+    if (this.config.dim === 2) s.enforce2D();
+    readVisuals((hasColorPass ? 4 : 3) * stride);
+    this.saveMotionVisuals();
+    if (hasColorPass) readVisuals(3 * stride);
+    this.tick++; this.time += this.config.dt;
+    this.gpuFrame = true;
+    this.revision++;
+  }
+  stepFallback(note: string, steps = 1): void { this.step(steps); this.fallbackNote = note; }
+  private cpuNote(): string {
+    if (this.config.computeBackend === 'cpu') return '手动指定 CPU 线程';
+    if (this.hasEnabledJs) return '含 JS 规则 / 自动切换 CPU';
+    if (this.hasCompileFailure) return '规则编译未通过 / CPU 运行';
+    return this.fallbackNote ?? (typeof navigator !== 'undefined' && navigator.gpu
+      ? '当前快照由 CPU 生成' : '环境未启用 WebGPU / CPU 运行');
+  }
   private evaluateColorRules(): void {
     const s = this.store;
-    s.customR.set(this.motionR); s.customG.set(this.motionG); s.customB.set(this.motionB);
-    s.hasCustomColor.set(this.motionColor); s.scale.set(this.motionScale);
+    s.customR.set(this.motionR.subarray(0, s.count)); s.customG.set(this.motionG.subarray(0, s.count));
+    s.customB.set(this.motionB.subarray(0, s.count)); s.hasCustomColor.set(this.motionColor.subarray(0, s.count));
+    s.scale.set(this.motionScale.subarray(0, s.count));
     this.ctx.prepareGlobals(this.config.dim);
     for (const rule of this.compiled) {
       if (rule.spec.enabled && !rule.failed && rule.spec.kind === 'color') this.evaluateRule(rule, true);
@@ -216,9 +283,11 @@ export class SimulationWorld {
       positions[id * 3] = s.posX[id]; positions[id * 3 + 1] = s.posY[id]; positions[id * 3 + 2] = c.dim === 3 ? s.posZ[id] : 0;
       if (s.selected[id] === 1) selectedCount++;
     }
-    this.evaluateColorRules();
+    if (!this.gpuFrame) this.evaluateColorRules();
     const colorBounds = encodeInstanceColors(s, c.colorMode, colors, c.groups);
-    return { tick: this.tick, dim: c.dim, count: s.count, bounds: { ...c.bounds }, selectedCount,
+    return { activeBackend: this.gpuFrame ? 'webgpu' : 'cpu',
+      backendNote: this.gpuFrame ? 'WebGPU 计算着色器加速中' : this.cpuNote(),
+      tick: this.tick, dim: c.dim, count: s.count, bounds: { ...c.bounds }, selectedCount,
       positions, colors, scales: s.scale.slice(0, s.count), colorBounds, metrics, diagnostics: this.getRuleDiagnostics(), fps: finite(fps) };
   }
 }

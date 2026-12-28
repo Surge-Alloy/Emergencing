@@ -412,7 +412,7 @@ describe('world state, integration and diagnostics', () => {
     const w = world(2, 0); w.step(); const frame = w.buildSnapshot();
     expect(frame.positions.length).toBe(0); expect(Object.values(frame.metrics)).toEqual([0, 0, 0, 0]);
     const before = w.getConfig();
-    for (const invalid of [{ count: -1 }, { count: 20000 }, { dt: 0 }, { cellSize: NaN }, { damping: -1 }, { dim: 3 as const, bounds: { halfW: 2, halfH: 2, halfD: 0 } }]) {
+    for (const invalid of [{ count: -1 }, { count: 65537 }, { dt: 0 }, { cellSize: NaN }, { damping: -1 }, { dim: 3 as const, bounds: { halfW: 2, halfH: 2, halfD: 0 } }]) {
       expect(() => w.setConfig(invalid)).toThrow(); expect(w.getConfig()).toEqual(before);
     }
     expect(() => w.step(-1)).toThrow(); expect(() => w.step(0.5)).toThrow();

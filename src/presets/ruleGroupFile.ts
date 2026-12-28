@@ -1,4 +1,4 @@
-import type { RuleSpec, WorldConfig } from '../engine/types';
+import { DEFAULT_BACKEND_OPTIONS, MAX_PARTICLES, type RuleSpec, type WorldConfig } from '../engine/types';
 import { validGroups } from '../engine/groups';
 
 export interface RuleGroupFile {
@@ -21,8 +21,10 @@ const safeId = (value: unknown): value is string => ascii(value) && value.length
 export function validConfig(value: unknown, partial = false): value is WorldConfig {
   if (!record(value)) return false;
   const checks: Record<keyof WorldConfig, (v: unknown) => boolean> = {
+    computeBackend: v => v === undefined || member(v, ['auto', 'webgpu', 'cpu']),
+    renderStyle: v => v === undefined || member(v, ['glow', 'solid']),
     dim: v => v === 2 || v === 3,
-    count: v => integer(v) && v <= 16384,
+    count: v => integer(v) && v <= MAX_PARTICLES,
     seed: finite,
     bounds: v => record(v) && Object.keys(v).every(k => ['halfW', 'halfH', 'halfD'].includes(k)) &&
       finite(v.halfW) && v.halfW > 0 && finite(v.halfH) && v.halfH > 0 && finite(v.halfD) && v.halfD >= 0 && (value.dim !== 3 || v.halfD > 0),
@@ -40,7 +42,7 @@ export function validConfig(value: unknown, partial = false): value is WorldConf
   return Object.keys(value).every(k => Object.hasOwn(checks, k)) &&
     Object.entries(checks).every(([key, check]) => partial && !Object.hasOwn(value, key) || check(value[key]));
 }
-export function validRules(value: unknown, count = 16384): value is RuleSpec[] {
+export function validRules(value: unknown, count = MAX_PARTICLES): value is RuleSpec[] {
   if (!Array.isArray(value)) return false;
   const ids = new Set<string>();
   for (const rule of value) {
@@ -61,6 +63,7 @@ export function parseRuleGroupFile(raw: string): RuleGroupFile | null {
     if (!record(value) || value.schemaVersion !== 1 || !safeId(value.id) || !cleanName(value.name) ||
       !value.name.trim() || !cleanName(value.summary, 500) || !validConfig(value.config, true) ||
       !validRules(value.rules, value.config.count)) return null;
+    value.config = { ...DEFAULT_BACKEND_OPTIONS, ...value.config };
     return value as unknown as RuleGroupFile;
   } catch { return null; }
 }

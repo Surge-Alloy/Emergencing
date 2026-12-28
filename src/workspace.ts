@@ -1,4 +1,4 @@
-import type { RuleSpec, WorldConfig } from './engine/types';
+import { DEFAULT_BACKEND_OPTIONS, type RuleSpec, type WorldConfig } from './engine/types';
 import { DEFAULT_WORLD_CONFIG } from './engine/world';
 import { PRESETS } from './presets/presets';
 import { parseRuleGroupFile, record, validConfig, validRules, type RuleGroupFile } from './presets/ruleGroupFile';
@@ -22,11 +22,13 @@ export function parseWorkspace(raw: string | null): Workspace | null {
     const value: unknown = JSON.parse(raw);
     if (!record(value) || !validConfig(value.config) || !validRules(value.rules, value.config.count)) return null;
     const customs = value.customPresets ?? [];
-    if (!Array.isArray(customs) || !customs.every(preset => parseRuleGroupFile(JSON.stringify(preset)))) return null;
+    if (!Array.isArray(customs)) return null;
+    value.config = { ...DEFAULT_BACKEND_OPTIONS, ...value.config };
+    const parsed = customs.map(preset => parseRuleGroupFile(JSON.stringify(preset)));
     const ids = new Set(PRESETS.map(preset => preset.id));
-    for (const preset of customs) { if (ids.has(preset.id)) return null; ids.add(preset.id); }
+    for (const preset of parsed) { if (!preset || ids.has(preset.id)) return null; ids.add(preset.id); }
     if (typeof value.presetId !== 'string' || !ids.has(value.presetId)) return null;
-    value.customPresets = customs;
+    value.customPresets = parsed;
     return value as unknown as Workspace;
   } catch { return null; }
 }

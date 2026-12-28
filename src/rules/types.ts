@@ -14,6 +14,7 @@ export interface RuleCompileResult {
   errorLine?: number;
   execute?: ExecutableRuleFn;
   transpiledJs?: string;
+  transpiledWgsl?: string;
 }
 export interface RuleCompilerPlugin {
   readonly language: RuleLanguage;

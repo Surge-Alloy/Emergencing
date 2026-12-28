@@ -220,20 +220,20 @@ describe('spatial grid edge cases', () => {
 });
 
 describe('ParticleStore', () => {
-  it('allocates the canonical SoA buffers and defaults to capacity 16384', () => {
+  it('allocates the canonical SoA buffers and defaults to capacity 65536', () => {
     const store = new ParticleStore();
-    expect(store.capacity).toBe(16384);
-    expect(store.maxCount).toBe(16384);
+    expect(store.capacity).toBe(65536);
+    expect(store.maxCount).toBe(65536);
     expect(store.count).toBe(0);
     for (const key of [
       'posX', 'posY', 'posZ', 'velX', 'velY', 'velZ', 'accX', 'accY', 'accZ',
       'dvX', 'dvY', 'dvZ', 'mass', 'localDensity',
     ] as const) {
       expect(store[key]).toBeInstanceOf(Float32Array);
-      expect(store[key].length).toBe(16384);
+      expect(store[key].length).toBe(65536);
     }
-    expect(store.mem.length).toBe(4 * 16384);
-    expect(store.nextMem.length).toBe(4 * 16384);
+    expect(store.mem.length).toBe(4 * 65536);
+    expect(store.nextMem.length).toBe(4 * 65536);
     expect(store.group).toBeInstanceOf(Uint8Array);
     expect(store.selected).toBeInstanceOf(Uint8Array);
   });

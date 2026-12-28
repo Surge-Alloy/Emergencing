@@ -109,7 +109,7 @@ describe('new workbench controls', () => {
       presetId: 'nearest8-cohesion', onConfig, onImport, onTogglePlaying: vi.fn(), onStep: vi.fn(), onReset: vi.fn(), onPreset: vi.fn(), onResetDefault: vi.fn() })));
     expect(host.textContent).toContain('量程 2 ~ 8');
     const counts = host.querySelector<HTMLSelectElement>('[aria-label="粒子数量"]')!;
-    expect([...counts.options].map(o => Number(o.value))).toEqual([2, 600, 729, 1200, 1800, 3000, 4096, 5000, 8000]);
+    expect([...counts.options].map(o => Number(o.value))).toEqual([2, 600, 729, 1200, 1800, 3000, 4096, 5000, 8000, 16384, 32768, 65536]);
     await click('[规则着色]'); expect(onConfig).toHaveBeenLastCalledWith({ colorMode: 'rule' });
     const fileInput = host.querySelector<HTMLInputElement>('[type="file"]')!;
     expect(fileInput.accept).toBe('.json,.emergencing.json');

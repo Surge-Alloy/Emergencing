@@ -1,4 +1,4 @@
-import { DEFAULT_GROUPS, type Dimension, type WorldBounds, type GroupSpec, type SpawnLayout } from './types';
+import { MAX_PARTICLES, DEFAULT_GROUPS, type Dimension, type WorldBounds, type GroupSpec, type SpawnLayout } from './types';
 import { allocateGroupCounts } from './groups';
 
 /** Reproducible 32-bit PRNG returning values in [0, 1). */
@@ -32,8 +32,8 @@ export class ParticleStore {
   readonly mass: Float32Array;
   readonly localDensity: Float32Array;
   // Memory layout: particle ID * 4 + slot, where slot is 0..3.
-  mem: Float32Array;
-  nextMem: Float32Array;
+  mem: Float32Array<ArrayBuffer>;
+  nextMem: Float32Array<ArrayBuffer>;
   readonly group: Uint8Array;
   readonly selected: Uint8Array;
   readonly customR: Float32Array;
@@ -43,7 +43,7 @@ export class ParticleStore {
   readonly scale: Float32Array;
   gridPitch = 16;
 
-  constructor(capacity = 16384) {
+  constructor(capacity = MAX_PARTICLES) {
     if (!Number.isInteger(capacity) || capacity < 1) {
       throw new RangeError('粒子存储容量须为正整数');
     }

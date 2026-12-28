@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { FrameSnapshot, WorldConfig } from '../engine/types';
+import { MAX_PARTICLES, type FrameSnapshot, type WorldConfig } from '../engine/types';
 import { parseRuleGroupFile, type RuleGroupFile } from '../presets/ruleGroupFile';
 import { formatValue } from '../format';
 import { PRESETS } from '../presets/presets';
@@ -36,7 +36,7 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
     } catch { setFileWarning('[导入失败] 请检查规则群版本 / 分组配置 / ASCII 代码'); }
   };
   const preset = presets.find(item => item.id === presetId) ?? PRESETS[0];
-  const counts = [...new Set([600, 729, 1200, 1800, 3000, 4096, 5000, 8000, config.count])].sort((a, b) => a - b);
+  const counts = [...new Set([600, 729, 1200, 1800, 3000, 4096, 5000, 8000, 16384, 32768, MAX_PARTICLES, config.count])].sort((a, b) => a - b);
   return <header className="top-bar">
     <div className="brand"><h1>[涌现分析器]</h1><span>EMERGENCING // 2D / 3D 粒子规则实验台</span></div>
     <div className="top-controls">
@@ -62,6 +62,14 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
         <label className="inline-label">预设方案 <select aria-label="预设方案" value={presetId} onChange={event => onPreset(event.target.value)}>
           {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>
+        <label className="inline-label">计算 <select aria-label="计算后端" value={config.computeBackend ?? 'auto'}
+          onChange={event => onConfig({ computeBackend: event.target.value as WorldConfig['computeBackend'] })}>
+          <option value="auto">自动</option><option value="webgpu">WebGPU</option><option value="cpu">CPU</option>
+        </select></label>
+        <label className="inline-label">渲染 <select aria-label="渲染样式" value={config.renderStyle ?? 'glow'}
+          onChange={event => onConfig({ renderStyle: event.target.value as WorldConfig['renderStyle'] })}>
+          <option value="glow">发光</option><option value="solid">实体</option>
+        </select></label>
         <span className="preset-summary">{preset.summary}</span>
         <input ref={inputRef} type="file" hidden aria-label="规则群文件" accept=".json,.emergencing.json"
           onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; void importFile(file); }} />
@@ -73,6 +81,7 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
     {fileWarning && <div className="file-warning" role="alert">{fileWarning}</div>}
     <output className="telemetry" aria-label="实时状态">
       步数 {snapshot?.tick ?? 0} | 粒子 {snapshot?.count ?? config.count} | {Math.round(snapshot?.fps ?? 0)} FPS | 已选 {snapshot?.selectedCount ?? 0}
+      {snapshot?.activeBackend && <span title={snapshot.backendNote}> | {snapshot.activeBackend === 'webgpu' ? 'WebGPU' : 'CPU'}</span>}
     </output>
   </header>;
 }

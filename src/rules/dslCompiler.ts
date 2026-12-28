@@ -1,3 +1,4 @@
+import { WgslGenerator } from './wgslCodegen';
 import { ParticleStore } from '../engine/particleStore';
 import { SpatialHashGrid } from '../engine/spatialGrid';
 import { DEFAULT_GROUPS, type RuleParamSpec, type WorldConfig } from '../engine/types';
@@ -7,8 +8,8 @@ import { ParticleCursor, RuleContext, type ExecutableRuleFn, type RuleCompileRes
 
 export type DslType = 'num' | 'vec3' | 'bool' | 'neighbors' | 'neighbor' | 'color';
 type Token = { text: string; line: number; kind: 'id' | 'num' | 'string' | 'symbol' | 'end' };
-type Binding = { type: DslType; parts: string[]; mutable: boolean };
-type Expr = { type: DslType; op: string; args: Expr[]; line: number; value?: string; binding?: Binding };
+export type Binding = { type: DslType; parts: string[]; mutable: boolean };
+export type Expr = { type: DslType; op: string; args: Expr[]; line: number; value?: string; binding?: Binding };
 const DOT = String.fromCharCode(46), RANGE = DOT + DOT;
 const axes = ['x', 'y', 'z'];
 const loopGuard = "if (++__ops > 50000) throw new Error('[BUDGET] 循环次数超出单步上限');";
@@ -97,6 +98,7 @@ class Parser {
   private scopes: Map<string, Binding>[] = [new Map()];
   readonly params = new Map<string, { spec: RuleParamSpec; binding: Binding; line: number }>();
   readonly gen = new Generator();
+  readonly wgsl = new WgslGenerator();
   constructor(private readonly tokens: Token[]) {}
   private get token(): Token { return this.tokens[this.at]; }
   private is(text: string): boolean { return this.token.text === text; }
@@ -154,6 +156,7 @@ class Parser {
       const name = this.identifier(); this.expect('='); const value = this.expression(); this.read(value);
       if (value.type === 'neighbor') fail(name.line, '邻居绑定仅可用于邻居循环', '类型错误');
       const binding = this.declare(name, value.type, true), parts = this.gen.expr(value);
+      this.wgsl.declare(binding, value);
       this.gen.line(`let ${binding.parts.map((p, i) => `${p} = ${parts[i]}`).join(', ')};`);
     } else if (this.is('param') && this.tokens[this.at + 1].text !== '(') {
       this.at++; if (this.scopes.length !== 1) fail(t.line, '参数声明仅可用于顶层');
@@ -170,11 +173,11 @@ class Parser {
     else if (this.take('for')) { this.forStatement(t.line); return; }
     else if (this.take('break') || this.take('continue')) {
       if (!this.loops) fail(t.line, '跳转语句只能用于循环内');
-      this.gen.line(t.text + ';');
+      this.gen.line(t.text + ';'); this.wgsl.line(t.text + ';');
     } else if (Object.hasOwn(actions, t.text) && this.tokens[this.at + 1].text === '(') {
       this.at++; const args = this.arguments(), [, types, required] = actions[t.text];
       this.signature(t, args, types, required);
-      this.gen.action(t.text, args);
+      this.gen.action(t.text, args); this.wgsl.action(t.text, args);
     } else {
       const lhs = this.expression();
       if (['=', '+=', '-=', '*=', '/='].includes(this.token.text)) {
@@ -201,13 +204,13 @@ class Parser {
     this.expect('}'); this.scopes.pop();
   }
   private ifStatement(): void {
-    const condition = this.expression(); this.type(condition, 'bool');
-    this.gen.line(`if (${this.gen.expr(condition)[0]}) {`); this.block(); this.gen.line('}');
+    const condition = this.expression(); this.type(condition, 'bool'); this.wgsl.condition(condition);
+    this.gen.line(`if (${this.gen.expr(condition)[0]}) {`); this.block(); this.gen.line('}'); this.wgsl.line('}');
     const saved = this.at; this.newlines();
     if (this.take('else')) {
-      this.gen.line('else {'); this.newlines();
+      this.gen.line('else {'); this.wgsl.line('else {'); this.newlines();
       if (this.take('if')) this.ifStatement(); else this.block();
-      this.gen.line('}');
+      this.gen.line('}'); this.wgsl.line('}');
     } else this.at = saved;
   }
   private forStatement(line: number): void {
@@ -218,13 +221,15 @@ class Parser {
       this.type(start, 'num'); const end = this.expression(); this.type(end, 'num');
       const a = this.gen.expr(start)[0], b = this.gen.scalar(`Math.trunc(${this.gen.expr(end)[0]})`);
       this.gen.line(`for (let ${label} = Math.trunc(${a}); ${label} < ${b}; ${label}++) {`);
+      this.wgsl.range(label, start, end);
       binding = { token: name, type: 'num', parts: [label] };
     } else {
       this.type(start, 'neighbors'); const nb = this.gen.scalar(this.gen.expr(start)[0]);
       this.gen.line(`for (let ${label} = 0; ${label} < ${nb}.count; ${label}++) {`);
+      this.wgsl.neighbors(label, nb, start);
       binding = { token: name, type: 'neighbor', parts: [nb, label] };
     }
-    this.gen.line(`__line = ${line};`); this.gen.line(loopGuard); this.loops++; this.block(binding); this.loops--; this.gen.line('}');
+    this.gen.line(`__line = ${line};`); this.gen.line(loopGuard); this.loops++; this.block(binding); this.loops--; this.gen.line('}'); this.wgsl.line('}');
   }
   private signedNumber(): number {
     const sign = this.take('-') ? -1 : (this.take('+'), 1), t = this.token;
@@ -240,6 +245,7 @@ class Parser {
       if (!compatible || JSON.stringify(old.spec) !== JSON.stringify(spec)) fail(t.line, '参数不可重复声明或使用不同规格', '参数错误');
       return old.binding;
     }
+    if (this.params.size >= 32) fail(t.line, '每条规则最多支持 32 个参数', '参数错误');
     if (this.scopes.length !== 1 && this.lookup(t.text)) fail(t.line, '参数名与局部变量冲突', '参数错误');
     const saved = this.scopes; this.scopes = [saved[0]];
     const binding = this.declare(t, 'num', false); this.scopes = saved;
@@ -256,10 +262,12 @@ class Parser {
         const allowed = base === 'scale' ? ['='] : component ? ['+=', '-='] : base === 'accel' ? ['=', '+=', '-='] : ['+=', '-='];
         if (!allowed.includes(op.text)) fail(op.line, '输出目标不支持此赋值运算', '类型错误');
       }
+      this.wgsl.output(base, component ? target : undefined, op.text, rhs);
       this.gen.output(base, component ? target : undefined, op.text, rhs); return;
     }
     if (lhs.op === 'mem') {
       this.type(rhs, 'num'); if (op.text === '/=') fail(op.line, '粒子记忆不支持此赋值运算', '类型错误');
+      this.wgsl.memory(lhs.args[0], op.text, rhs);
       this.gen.memory(lhs.args[0], op.text, rhs); return;
     }
     const binding = lhs.op === 'local' ? lhs.binding : lhs.op === 'component' && lhs.args[0].op === 'local' ? lhs.args[0].binding : undefined;
@@ -267,6 +275,7 @@ class Parser {
     const expected = ['*=', '/='].includes(op.text) ? 'num' : lhs.type;
     this.type(rhs, expected);
     if (op.text !== '=' && !['num', 'vec3'].includes(lhs.type)) fail(op.line, '此类型不支持复合赋值', '类型错误');
+    this.wgsl.assign(lhs, op.text, rhs);
     const target = lhs.op === 'component' ? [binding.parts[axes.indexOf(lhs.value!)]] : binding.parts;
     const b = this.gen.expr(rhs).map(value => this.gen.scalar(value));
     for (let i = 0; i < target.length; i++) {
@@ -578,7 +587,8 @@ export class DslRuleCompiler implements RuleCompilerPlugin {
           execute(cursor, ctx, (_key, def) => def);
         }
       }
-      return { ok: true, params: [...parser.params.values()].map(p => p.spec), execute, transpiledJs };
+      const transpiledWgsl = parser.wgsl.finish(parser.params.values());
+      return { ok: true, params: [...parser.params.values()].map(p => p.spec), execute, transpiledJs, transpiledWgsl };
     } catch (error) {
       const message = conciseDiagnostic(error);
       const errorLine = error instanceof DslError ? error.line :

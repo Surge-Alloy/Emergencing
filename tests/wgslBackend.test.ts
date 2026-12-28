@@ -1,0 +1,309 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAX_PARTICLES, type RuleSpec } from '../src/engine/types';
+import { ParticleStore } from '../src/engine/particleStore';
+import { SpatialHashGrid } from '../src/engine/spatialGrid';
+import { SimulationWorld } from '../src/engine/world';
+import { WebGpuAccelerator } from '../src/engine/webgpuEngine';
+import { DslRuleCompiler } from '../src/rules/dslCompiler';
+import { PRESETS } from '../src/presets/presets';
+import { parseRuleGroupFile, validConfig } from '../src/presets/ruleGroupFile';
+import { defaultWorkspace, parseWorkspace } from '../src/workspace';
+import { SimClient } from '../src/worker/simClient';
+import type { MainToWorkerMsg, WorkerToMainMsg } from '../src/worker/protocol';
+
+const compiler = new DslRuleCompiler();
+const rule = (code: string, id = 'motion'): RuleSpec => ({
+  id, name: '测试规则', enabled: true, language: 'dsl', paramValues: {},
+  scope: { mode: 'all', groupsMask: 255, rangeStart: 0, rangeEnd: 0 }, code,
+});
+const allConstructs = `param gain = 2 [0 .. 10 : 0.1]
+let factor = param("factorValue", 1.5)
+let mask = (G0 | G1) & ALL
+let nb = nearest(5, 80, mask)
+let ns = within(100, 64, ALL)
+let v = nb.mean_vel + ns.mean_pos - pos + nb.separation(20)
+v += cross(norm(pos), vel) + group_center(group) + mean_vel - center
+v *= factor
+v /= gain
+v.z = (dim == 2) ? 0 : v.z
+let t = len_sq(v) + dot(pos,vel) + dist(pos,center)
+t += sqrt(-1) + pow(-2,3) + smoothstep(0, 10, speed) + round(-2.5)
+t += hypot(x, y, z) + hypot(vx,vy) + vz + mass + bounds.x + half_w + half_h + half_d
+t += pitch + time + dt + tick + count + atan2(y,x) + ns.count
+let flag = selected or (true and rand() > 0.5)
+for n in nb {
+  t += n.id + n.group + n.dist + n.mem[3]
+  v += n.dir + n.pos + n.offset + n.vel
+}
+for i in 0 .. 4 {
+  if i == 1 { continue } else if i > 2 { break }
+  mem[i] = t % 3
+}
+mem[0] += mem[1] / 0
+accel += limit(v, 3)
+accel.y -= 1
+force += v * gain
+vel_delta -= lerp(pos, v, 0.2)
+steer(v); align(v, 2, 8); repel(pos, 50); damp(0.1)
+let col = flag ? rgb(1,2,3) : hsl(120,0.5,0.3)
+color = col
+color = color01(0,0.5,1)
+color = vec(1,0,0)
+set_color(255,0,0); set_rgb(2,3,4); set_hsl(20,0.3,0.1); set_scale(1)
+scale = clamp(1 + rand(), 0.1, 2)`;
+
+function checkModule(source: string) {
+  const result = compiler.compile(source);
+  expect(result.ok, result.error).toBe(true);
+  expect(result.transpiledJs).toBeTruthy();
+  const code = result.transpiledWgsl!;
+  expect(code).toContain('@compute @workgroup_size(64)');
+  expect(code).toMatch(/__ops\s*>=\s*50000u/);
+  expect(code).not.toMatch(/undefined|NaN|[^\x00-\x7f]/);
+  const stack: string[] = [];
+  const pairs: Record<string, string> = { '(': ')', '{': '}', '[': ']' };
+  for (const c of code.match(/[(){}\[\]]/g)!) {
+    if (pairs[c]) stack.push(pairs[c]);
+    else if (stack.pop() !== c) throw new Error('着色器括号不匹配');
+  }
+  expect(stack).toEqual([]);
+  return code;
+}
+
+describe('dual DSL emission', () => {
+  it('lowers typed expressions, scoped loops, neighbor fields, memory and outputs', () => {
+    const shader = checkModule(allConstructs);
+    for (let i = 0; i <= 10; i++) expect(shader).toContain(`@binding(${i})`);
+    const main = shader.slice(shader.indexOf('@compute'));
+    for (const token of ['nearest(&', 'within(&', 'aggregate_neighbors', 'neighbor_delta', 'dsl_get_mem',
+      'dsl_set_mem', 'dsl_rand(&rng_state)', 'dsl_add_accel', 'dsl_add_force', 'dsl_add_vel', 'dsl_damp',
+      'dsl_steer_toward', 'dsl_steer_vel', 'dsl_repel_from', 'dsl_set_color', 'dsl_set_rgb', 'dsl_set_hsl',
+      'dsl_set_scale', 'apply_color', 'if (!budget()) { break; }']) expect(main).toContain(token);
+  });
+  it('packs 32 unique parameters in declaration order and rejects overflow', () => {
+    const params = Array.from({ length: 32 }, (_, i) => `param p${i} = ${i}`).join('\n');
+    const shader = checkModule(params + '\nscale = p31');
+    expect(shader).toContain('u.params[7u][3u]');
+    expect(compiler.compile(params + '\nparam extra = 0')).toMatchObject({ ok: false, errorLine: 33 });
+    expect(compiler.compile("let a=param('key',1); let b=param('key',1)").params).toHaveLength(1);
+  });
+  it('compiles all three pure DSL presets', () => {
+    const presets = PRESETS.filter(p => p.rules.every(r => r.language === 'dsl'));
+    expect(presets).toHaveLength(3);
+    for (const preset of presets) for (const r of preset.rules) checkModule(r.code);
+  });
+});
+
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('capacity and backend configuration', () => {
+  it('supports 65536 IDs, including the last ID, and steps 20000 particles', () => {
+    expect(MAX_PARTICLES).toBe(65536);
+    expect(new ParticleStore().capacity).toBe(MAX_PARTICLES);
+    expect(new SpatialHashGrid().maxParticles).toBe(MAX_PARTICLES);
+    const w = new SimulationWorld({ count: MAX_PARTICLES });
+    w.setSelection([65535]);
+    expect(w.store.selected[65535]).toBe(1);
+    w.setConfig({ count: 20000 });
+    w.setRules([rule('mem[0] = id; accel += vec(1,2,3)')]);
+    w.step();
+    expect(w.store.mem[19999 * 4]).toBe(19999);
+    expect(w.store.posZ[19999]).toBe(0);
+    expect(Number.isFinite(w.store.velX[19999])).toBe(true);
+  });
+  it('normalizes old workspaces and imports but rejects invalid options and counts', () => {
+    const w = defaultWorkspace();
+    delete w.config.computeBackend; delete w.config.renderStyle;
+    w.config.count = MAX_PARTICLES;
+    const file = { schemaVersion: 1 as const, name: '测试', id: 'old', summary: '', config: w.config, rules: w.rules };
+    w.customPresets.push(file);
+    const defaults = { computeBackend: 'auto', renderStyle: 'glow' };
+    expect(parseRuleGroupFile(JSON.stringify(file))?.config).toMatchObject(defaults);
+    const restored = parseWorkspace(JSON.stringify(w))!;
+    expect(restored.config).toMatchObject(defaults);
+    expect(restored.customPresets[0].config).toMatchObject(defaults);
+    expect(validConfig({ ...w.config, renderStyle: 'solid', computeBackend: 'webgpu' })).toBe(true);
+    for (const invalid of [{ count: 65537 }, { computeBackend: 'bad' }, { renderStyle: 'bad' }]) {
+      expect(validConfig({ ...w.config, ...invalid })).toBe(false);
+    }
+  });
+  it.each(['auto', 'cpu', 'webgpu'] as const)('uses CPU without navigator.gpu for %s', async computeBackend => {
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('Worker', undefined);
+    expect(await WebGpuAccelerator.tryCreate()).toBeNull();
+    const client = new SimClient({ count: 3, computeBackend });
+    client.setRules([rule('accel += vec(1,2)')]);
+    client.stepOnce();
+    expect(client.getState().snapshot).toMatchObject({ tick: 1, activeBackend: 'cpu',
+      backendNote: computeBackend === 'cpu' ? '手动指定 CPU 线程' : '环境未启用 WebGPU / CPU 运行' });
+    client.dispose();
+  });
+});
+
+// Simulate command ordering and buffer contents, not WGSL execution
+function mockDevice() {
+  vi.stubGlobal('GPUBufferUsage', { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 });
+  vi.stubGlobal('GPUMapMode', { READ: 1 });
+  const map = vi.fn(async () => {});
+  const unmap = vi.fn();
+  const buffers: Uint8Array[] = [];
+  const dispatch = vi.fn();
+  let lose!: () => void;
+  const device = {
+    lost: new Promise<void>(resolve => { lose = resolve; }),
+    createBuffer({ size }: { size: number }) {
+      const bytes = new Uint8Array(size);
+      buffers.push(bytes);
+      return Object.assign(bytes, { mapAsync: map, unmap,
+        getMappedRange: (offset: number, length: number) => bytes.buffer.slice(offset, offset + length) });
+    },
+    createShaderModule: vi.fn(({ code }: { code: string }) => ({
+      code, getCompilationInfo: async () => ({ messages: [] as { type: string }[] }),
+    })),
+    createComputePipeline: vi.fn(() => ({ getBindGroupLayout: () => ({}) })),
+    createBindGroup: vi.fn((descriptor: GPUBindGroupDescriptor) => descriptor),
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups: dispatch, end() {} }),
+      copyBufferToBuffer(src: Uint8Array, from: number, dst: Uint8Array, to: number, length: number) {
+        dst.set(src.subarray(from, from + length), to);
+      },
+      finish() { return {}; },
+    }),
+    queue: {
+      writeBuffer: vi.fn((dst: Uint8Array, offset: number, source: ArrayBuffer | ArrayBufferView) => {
+        dst.set(source instanceof ArrayBuffer ? new Uint8Array(source) :
+          new Uint8Array(source.buffer, source.byteOffset, source.byteLength), offset);
+      }),
+      submit: vi.fn(),
+    },
+  };
+  const requestDevice = vi.fn(async () => device);
+  const adapter = { limits: { maxStorageBuffersPerShaderStage: 10 }, requestDevice };
+  vi.stubGlobal('navigator', { gpu: { requestAdapter: async () => adapter } });
+  return { device, adapter, buffers, dispatch, map, unmap, lose };
+}
+
+describe('WebGPU command stream', () => {
+  it('validates device limits, binds all resources, packs uniforms and commits mapped state once', async () => {
+    const { adapter, device, buffers, dispatch, map, unmap } = mockDevice();
+    adapter.limits.maxStorageBuffersPerShaderStage = 8;
+    expect(await WebGpuAccelerator.tryCreate()).toBeNull();
+    adapter.limits.maxStorageBuffersPerShaderStage = 10;
+    const gpu = (await WebGpuAccelerator.tryCreate())!;
+    expect(adapter.requestDevice).toHaveBeenCalledWith({ requiredLimits: { maxStorageBuffersPerShaderStage: 10 } });
+    const w = new SimulationWorld({ count: 65, dim: 3, seed: 123, dt: 0.1, renderStyle: 'solid' });
+    const motion = rule('param gain = 1; accel += vel * gain; mem[0] += 1');
+    motion.scope = { mode: 'range', groupsMask: 5, rangeStart: 1, rangeEnd: 4 };
+    motion.paramValues.gain = 3.5;
+    w.setRules([motion, { ...rule('color = rgb(255,0,0)', 'color'), kind: 'color' }]);
+    w.setSelection([2]);
+    // Emulate the final shader outputs in the mapped staging buffer
+    map.mockImplementation(async () => {
+      const f = new Float32Array(buffers[11].buffer);
+      f.set([10, 20, 30, 1]);
+      f.set([1, 2, 3, 0], 65 * 4);
+      f.set([7, 8, 9, 10], 65 * 8);
+      f.set([0.25, 0.5, 0.75, 1.5, -1, 0, 0, 1], 65 * 12);
+    });
+    expect(await gpu.stepAndSync(w)).toBe(true);
+    expect(dispatch.mock.calls.map(c => c[0])).toEqual([18, 2, 2, 2, 18, 2, 1, 2]);
+    expect(device.createComputePipeline).toHaveBeenCalledTimes(7);
+    expect(device.createBindGroup.mock.calls.map(([d]) => Array.from(d.entries).length)).toContain(11);
+    expect(new Uint32Array(buffers[4].buffer)[2]).toBe(256);
+    const uniforms = buffers.filter(b => b.length === 384);
+    const ints = new Uint32Array(uniforms[1].buffer), floats = new Float32Array(uniforms[1].buffer);
+    expect(Array.from(ints.slice(0, 8))).toEqual([65, 3, 0, 0, 3, 5, 1, 4]);
+    expect(ints[20]).toBe(123);
+    expect(floats[8]).toBeCloseTo(0.1);
+    expect(floats[64]).toBe(3.5);
+    const color = new Uint32Array(uniforms[2].buffer);
+    expect(color[3]).toBe(1); expect(color[21]).toBe(1);
+    expect(map).toHaveBeenCalledWith(1, 0, 65 * 80);
+    expect(unmap).toHaveBeenCalledOnce();
+    expect(w.buildSnapshot()).toMatchObject({ activeBackend: 'webgpu', tick: 1, backendNote: 'WebGPU 计算着色器加速中' });
+    expect([w.store.posX[0], w.store.posY[0], w.store.posZ[0]]).toEqual([10, 20, 30]);
+    expect([w.store.velX[0], w.store.velY[0], w.store.velZ[0]]).toEqual([1, 2, 3]);
+    expect(Array.from(w.store.mem.slice(0, 4))).toEqual([7, 8, 9, 10]);
+    expect([w.store.customR[0], w.store.customG[0], w.store.customB[0], w.store.scale[0]]).toEqual([0.25, 0.5, 0.75, 1.5]);
+    expect(Array.from(w.store.hasCustomColor.slice(0, 2))).toEqual([1, 0]);
+    w.updateRuleParams('motion', { gain: 9 });
+    device.queue.writeBuffer.mockClear();
+    await gpu.stepAndSync(w);
+    expect(device.createComputePipeline).toHaveBeenCalledTimes(7);
+    expect(device.queue.writeBuffer.mock.calls.every(([dst]) => dst.length === 384)).toBe(true);
+    expect(floats[64]).toBe(9);
+    w.setConfig({ computeBackend: 'cpu' });
+    w.setRules([rule('mem[0] += 1; vel_delta += vec(2,0,0)')]);
+    expect(await gpu.stepAndSync(w)).toBe(false);
+    expect(w.tick).toBe(3);
+    expect(w.store.mem[0]).toBe(8);
+    expect(w.store.velX[0]).toBeCloseTo(3 * (1 - 0.04 * 0.1));
+    w.clearSelection(); w.setConfig({ dim: 2, computeBackend: 'auto' }); w.reset();
+    await gpu.stepAndSync(w);
+    expect(new Uint32Array(buffers[4].buffer)[2]).toBe(0);
+    expect(w.store.posZ[0]).toBe(0);
+    expect(w.store.velZ[0]).toBe(0);
+  });
+  it('orders atomic grid links and rejects partial results when the shader budget expires', async () => {
+    const { map, buffers, dispatch } = mockDevice();
+    const gpu = (await WebGpuAccelerator.tryCreate())!;
+    const w = new SimulationWorld({ count: 3, initialSpeed: 0 });
+    w.setRules([rule('let nb = within(20); mem[0] += 1')]);
+    const before = w.store.posX[0];
+    map.mockImplementationOnce(async () => {
+      const staging = new Float32Array(buffers[11].buffer);
+      staging[0] = 123;
+      staging[24] = 99;
+      staging[39] = -1;
+    });
+    expect(await gpu.stepAndSync(w)).toBe(false);
+    expect(dispatch.mock.calls.map(c => c[0])).toEqual([2, 1, 2, 1, 1]);
+    expect(w.store.posX[0]).toBe(before);
+    expect(w.store.mem[0]).toBe(1);
+    expect(w.buildSnapshot()).toMatchObject({ tick: 1, activeBackend: 'cpu', backendNote: 'WebGPU 循环超限 / CPU 运行' });
+  });
+  it('handles shader errors, failed maps, JS rules and device loss without double stepping', async () => {
+    const { device, map, lose } = mockDevice();
+    const gpu = (await WebGpuAccelerator.tryCreate())!;
+    const w = new SimulationWorld({ count: 1 });
+    const bad = rule('damp(2)');
+    w.setRules([bad]);
+    device.createShaderModule.mockImplementationOnce(({ code }) => ({
+      code, getCompilationInfo: async () => ({ messages: [{ type: 'error' }] }),
+    }));
+    expect(await gpu.stepAndSync(w)).toBe(false);
+    expect(await gpu.stepAndSync(w)).toBe(false);
+    expect(device.createShaderModule).toHaveBeenCalledTimes(6);
+    w.setRules([rule('mem[0] += 1')]);
+    map.mockRejectedValueOnce(new Error('读取失败'));
+    expect(await gpu.stepAndSync(w)).toBe(false);
+    expect(w.store.mem[0]).toBe(1);
+    w.setRules([{ ...rule('p.setMem(0, 2);'), language: 'js' }]);
+    expect(await gpu.stepAndSync(w)).toBe(false);
+    expect(w.buildSnapshot().backendNote).toContain('含 JS 规则');
+    w.setRules([]); lose(); await Promise.resolve();
+    expect(await gpu.stepAndSync(w)).toBe(false);
+    expect(w.buildSnapshot()).toMatchObject({ activeBackend: 'cpu', tick: 5 });
+    expect(device.queue.submit).toHaveBeenCalledOnce();
+  });
+  it('queues resets and manual steps while worker readback is pending', async () => {
+    vi.resetModules();
+    const { map } = mockDevice();
+    let release!: () => void;
+    map.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const frames: number[] = [];
+    const scope = {
+      onmessage: null as ((message: { data: MainToWorkerMsg }) => void) | null,
+      postMessage(message: WorkerToMainMsg) { if (message.type === 'snapshot') frames.push(message.snapshot.tick); },
+    };
+    vi.stubGlobal('self', scope);
+    await import('../src/worker/sim.worker');
+    const send = (data: MainToWorkerMsg) => scope.onmessage!({ data });
+    send({ type: 'init', config: { count: 2 }, rules: [], playing: false });
+    send({ type: 'stepOnce' }); send({ type: 'reset' }); send({ type: 'stepOnce' });
+    await vi.waitFor(() => expect(map).toHaveBeenCalledTimes(1));
+    expect(frames).toEqual([0]);
+    release();
+    await vi.waitFor(() => expect(frames).toEqual([0, 1, 0, 1]));
+  });
+});

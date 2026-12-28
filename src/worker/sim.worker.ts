@@ -1,3 +1,4 @@
+import { WebGpuAccelerator, canRunOnGpu } from '../engine/webgpuEngine';
 import { SimulationWorld } from '../engine/world';
 import { conciseDiagnostic } from '../rules/jsCompiler';
 import type { MainToWorkerMsg, WorkerToMainMsg } from './protocol';
@@ -24,10 +25,39 @@ function emitRulesMeta(): void {
 function reportError(error: unknown): void {
   scope.postMessage({ type: 'error', message: conciseDiagnostic(error) });
 }
+// Keep messages, manual steps and timed ticks in a single ordered stream
+let accelerator: Promise<WebGpuAccelerator | null> | undefined;
+let inFlight = false;
+const pending: Array<() => void> = [];
+function enqueue(action: () => void): void {
+  if (inFlight) pending.push(action);
+  else action();
+}
+function advance(steps: number, done: () => void): void {
+  const c = world.getConfig();
+  if (!Number.isInteger(steps) || steps <= 0 || !c.count || !canRunOnGpu(c, world.compiledRules) ||
+      world.hasEnabledJs || world.hasCompileFailure || typeof navigator === 'undefined' || !navigator.gpu) {
+    world.step(steps);
+    done();
+    return;
+  }
+  inFlight = true;
+  accelerator ??= WebGpuAccelerator.tryCreate();
+  void accelerator.then(async gpu => {
+    if (gpu) {
+      for (let i = 0; i < steps; i++) await gpu.stepAndSync(world);
+    } else world.stepFallback('环境未启用 WebGPU / CPU 运行', steps);
+    done();
+  }).catch(error => { setPlaying(false); reportError(error); }).finally(() => {
+    inFlight = false;
+    while (!inFlight && pending.length) pending.shift()!();
+  });
+}
 function intervalMs(): number { return Math.max(8, Math.round(1000 / Math.max(1, world.getConfig().ticksPerSecond))); }
 function schedule(delay = intervalMs()): void {
   if (!playing || timer !== undefined) return;
-  timer = setTimeout(() => {
+  const current = timer = setTimeout(() => enqueue(() => {
+    if (current !== timer || !playing) return;
     timer = undefined;
     const start = performance.now();
     if (lastFrame !== undefined && start > lastFrame) {
@@ -35,11 +65,13 @@ function schedule(delay = intervalMs()): void {
       fps = fps === 0 ? measured : fps * 0.85 + measured * 0.15;
     }
     lastFrame = start;
-    try { world.step(); emitSnapshot(); }
-    catch (error) { playing = false; reportError(error); }
-    // Schedule only after the preceding step and transfer finish, never catch up.
-    schedule(Math.max(0, intervalMs() - (performance.now() - start)));
-  }, delay);
+    try {
+      advance(1, () => {
+        emitSnapshot();
+        schedule(Math.max(0, intervalMs() - (performance.now() - start)));
+      });
+    } catch (error) { setPlaying(false); reportError(error); }
+  }), delay);
 }
 function setPlaying(next: boolean): void {
   playing = next;
@@ -48,7 +80,7 @@ function setPlaying(next: boolean): void {
   schedule();
 }
 
-scope.onmessage = ({ data }) => {
+scope.onmessage = ({ data }) => enqueue(() => {
   try {
     switch (data.type) {
       case 'init':
@@ -59,7 +91,7 @@ scope.onmessage = ({ data }) => {
         emitSnapshot();
         break;
       case 'setPlaying': setPlaying(data.playing); break;
-      case 'stepOnce': world.step(data.substeps ?? 1); emitSnapshot(); break;
+      case 'stepOnce': advance(data.substeps ?? 1, emitSnapshot); break;
       case 'reset': world.reset(); emitSnapshot(); break;
       case 'setConfig': world.setConfig(data.config); if (data.config.ticksPerSecond !== undefined) setPlaying(playing); emitSnapshot(); break;
       case 'setSelection': world.setSelection(data.ids, data.additive); emitSnapshot(); break;
@@ -74,4 +106,4 @@ scope.onmessage = ({ data }) => {
         break;
     }
   } catch (error) { reportError(error); }
-};
+});

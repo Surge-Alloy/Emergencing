@@ -204,7 +204,7 @@ describe('workspace restoration', () => {
       (w: ReturnType<typeof defaultWorkspace>) => { w.config.bounds.halfH = 0; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.config.dt = 0; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.config.damping = -1; },
-      (w: ReturnType<typeof defaultWorkspace>) => { w.config.count = 16385; },
+      (w: ReturnType<typeof defaultWorkspace>) => { w.config.count = 65537; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].scope.groupsMask = 256; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].paramValues.bad = Infinity; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.rules.push(structuredClone(w.rules[0])); },
@@ -517,7 +517,7 @@ describe('headless StrictMode canvas lifecycle', () => {
     const { window, container } = faultTestDom();
     vi.stubGlobal('ResizeObserver', undefined);
     const context = { setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn() };
-    vi.spyOn(window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    vi.spyOn(window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as ReturnType<HTMLCanvasElement['getContext']>);
     const rect = vi.spyOn(window.HTMLCanvasElement.prototype, 'getBoundingClientRect');
     const widthSet = vi.spyOn(window.HTMLCanvasElement.prototype, 'width', 'set');
     const heightSet = vi.spyOn(window.HTMLCanvasElement.prototype, 'height', 'set');

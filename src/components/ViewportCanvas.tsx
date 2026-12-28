@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { Dimension, FrameSnapshot, WorldBounds } from '../engine/types';
+import { MAX_PARTICLES, type Dimension, type FrameSnapshot, type RenderStyle, type WorldBounds } from '../engine/types';
 import { findParticlesInScreenRect } from '../worker/simClient';
 
 export interface ViewportCanvasProps {
   snapshot: FrameSnapshot | null;
+  renderStyle?: RenderStyle;
   dim: Dimension;
   bounds: WorldBounds;
   onBoxSelect: (ids: number[], additive: boolean) => void;
@@ -42,7 +43,7 @@ export function writeInstancePositions(matrixArray: Float32Array, positions: Flo
   return activeCount;
 }
 
-export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSelection }: ViewportCanvasProps) {
+export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, onBoxSelect, onClearSelection }: ViewportCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const marqueeRef = useRef<HTMLDivElement>(null);
   const latest = useRef({ snapshot, onBoxSelect, onClearSelection });
@@ -155,9 +156,11 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
       }
       addLines(grid, 0x33465e, 0.3);
     }
-    const capacity = 16384;
+    const capacity = MAX_PARTICLES;
     const geometry = new THREE.SphereGeometry(2.6, 10, 8);
-    const material = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const glow = renderStyle === 'glow';
+    const material = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: glow, depthWrite: !glow,
+      blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending });
     const mesh = new THREE.InstancedMesh(geometry, material, capacity);
     const matrix = mesh.instanceMatrix.array as Float32Array;
     matrix.fill(0);
@@ -311,7 +314,7 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
       canvas.remove();
       resetCameraRef.current = () => {};
     };
-  }, [dim, halfW, halfH, halfD]);
+  }, [dim, halfW, halfH, halfD, renderStyle]);
 
   return (
     <div ref={containerRef} tabIndex={0} role="region" aria-label="粒子仿真视口"

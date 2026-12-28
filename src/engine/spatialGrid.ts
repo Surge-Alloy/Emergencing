@@ -1,5 +1,5 @@
 import type { ParticleStore } from './particleStore';
-import type { BoundaryMode, Dimension, WorldBounds } from './types';
+import { MAX_PARTICLES, type BoundaryMode, type Dimension, type WorldBounds } from './types';
 
 export class NeighborBuffer {
   count = 0;
@@ -59,7 +59,7 @@ export class NeighborBuffer {
   }
 }
 
-const MAX_CELLS = 65536;
+export const MAX_CELLS = 65536;
 
 /** A collision-free bounded uniform grid with reusable linked-list storage. */
 export class SpatialHashGrid {
@@ -81,7 +81,7 @@ export class SpatialHashGrid {
   private cellD = 2;
   private built = false;
 
-  constructor(readonly maxParticles = 16384) {
+  constructor(readonly maxParticles = MAX_PARTICLES) {
     if (!Number.isInteger(maxParticles) || maxParticles < 1) {
       throw new RangeError('网格粒子容量须为正整数');
     }
@@ -89,11 +89,17 @@ export class SpatialHashGrid {
   }
 
   build(store: ParticleStore, cellSize: number, dim: Dimension, boundary: BoundaryMode, bounds: WorldBounds): void {
-    if (!Number.isFinite(cellSize) || cellSize <= 0) {
-      throw new RangeError('网格尺寸须为正有限数');
-    }
+    this.configure(cellSize, dim, boundary, bounds);
     if (!Number.isInteger(store.count) || store.count < 0 || store.count > this.maxParticles || store.count > store.capacity) {
       throw new RangeError('当前粒子数超出网格或存储容量');
+    }
+    this.link(store, dim);
+  }
+
+  configure(cellSize: number, dim: Dimension, boundary: BoundaryMode, bounds: WorldBounds): void {
+    this.built = false;
+    if (!Number.isFinite(cellSize) || cellSize <= 0) {
+      throw new RangeError('网格尺寸须为正有限数');
     }
     if (
       !Number.isFinite(bounds.halfW) || bounds.halfW <= 0 ||
@@ -126,6 +132,9 @@ export class SpatialHashGrid {
     this.cellW = width / this.nx;
     this.cellH = height / this.ny;
     this.cellD = dim === 3 ? depth / this.nz : 1;
+  }
+
+  private link(store: ParticleStore, dim: Dimension): void {
     this.cellHead.fill(-1);
     for (let id = 0; id < store.count; id++) {
       const cx = this.coordinate(store.posX[id], this.halfW, this.nx);

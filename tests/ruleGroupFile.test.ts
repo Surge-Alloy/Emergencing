@@ -55,7 +55,7 @@ describe('versioned rule group serialization', () => {
     (f: RuleGroupFile) => { (f.config as unknown as { spawnLayout: unknown }).spawnLayout = 'broken'; },
     (f: RuleGroupFile) => { f.config.ticksPerSecond = 0; }, (f: RuleGroupFile) => { f.config.ticksPerSecond = 121; },
     (f: RuleGroupFile) => { f.config.ticksPerSecond = NaN; },
-    (f: RuleGroupFile) => { f.config.count = 16385; }, (f: RuleGroupFile) => { f.config.dt = 0; },
+    (f: RuleGroupFile) => { f.config.count = 65537; }, (f: RuleGroupFile) => { f.config.dt = 0; },
     (f: RuleGroupFile) => { f.config.damping = -1; },
     (f: RuleGroupFile) => { f.config.dim = 3; f.config.bounds = { halfW: 10, halfH: 10, halfD: 0 }; },
   ];
