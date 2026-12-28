@@ -35,9 +35,9 @@ input[type='range']::-moz-range-thumb { width: 8px; height: 12px; border: 1px so
 ::-webkit-scrollbar-thumb { background: #334155; }
 .laboratory { display: grid; grid-template-columns: minmax(0, 1fr) 440px; grid-template-rows: auto minmax(0, 1fr); width: 100vw; height: 100vh; overflow: hidden; }
 .top-bar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; background: #0b111d; border-bottom: 1px solid var(--border); padding: 14px 18px 10px; }
-.brand { flex: 0 0 227px; }
+.brand { flex: 0 0 auto; }
 .brand h1 { color: #f1f5f9; font-size: 22px; font-weight: 600; letter-spacing: -1px; }
-.brand > span { display: block; color: #64748b; font-size: 10px; letter-spacing: 1.2px; margin-top: 6px; }
+.brand > span { display: block; white-space: nowrap; color: #64748b; font-size: 10px; letter-spacing: 1.2px; margin-top: 6px; }
 .top-controls { flex: 1; min-width: 0; display: grid; gap: 7px; }
 .control-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .top-controls > .control-row { gap: 8px 14px; }
