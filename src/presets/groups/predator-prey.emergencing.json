@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "predator-prey",
+  "name": "捕食者与猎物群体博弈",
+  "summary": "G0 猎物八邻域结群逃逸 / G1 捕食者高速追踪围猎",
+  "config": {
+    "groups": [
+      {
+        "name": "G0 猎物群",
+        "color": "#38bdf8",
+        "ratio": 88
+      },
+      {
+        "name": "G1 捕食者",
+        "color": "#fb7185",
+        "ratio": 12
+      }
+    ],
+    "count": 1800,
+    "seed": 404,
+    "boundary": "wrap",
+    "damping": 0.03,
+    "initialSpeed": 42,
+    "maxSpeed": 190,
+    "cellSize": 55
+  },
+  "rules": [
+    {
+      "id": "prey",
+      "name": "结群与逃逸 [分组 G0]",
+      "code": "const flock = ctx.nearest(8, param('flock_radius', 95, 30, 180, 1), ctx.G0);\nif (flock.count > 0) {\n  p.steerToward(flock.meanPos(), 0.8, 45);\n  p.steerVelocity(flock.meanVel(), 1.8, 65);\n  p.addAccelVec(flock.separationVec(18), 180);\n}\nconst danger = ctx.nearest(4, param('fear_radius', 100, 20, 200, 1), ctx.G1);\nif (danger.count > 0) {\n  p.addAccelVec(danger.separationVec(), param('fear', 1800, 0, 5000, 25));\n  p.steerVelocity(p.pos.sub(danger.meanPos()).norm().scale(130), 2, 120);\n} else if (p.speed > 0.001) p.steerVelocity(p.vel.norm().scale(65), 0.5, 30);",
+      "enabled": true,
+      "language": "js",
+      "paramValues": {},
+      "scope": {
+        "mode": "groups",
+        "groupsMask": 1,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "kind": "motion"
+    },
+    {
+      "id": "predators",
+      "name": "高速追猎 [分组 G1]",
+      "code": "const prey = ctx.nearest(3, param('hunt_radius', 180, 50, 300, 1), ctx.G0);\nif (prey.count > 0) {\n  const direction = prey.meanPos().sub(p.pos).norm();\n  p.steerVelocity(direction.scale(param('hunt_speed', 155, 60, 190, 1)), param('pursuit', 2.4, 0, 6, 0.1), 150);\n  p.addVel(direction.x * ctx.dt * 8, direction.y * ctx.dt * 8, direction.z * ctx.dt * 8);\n}\nconst peers = ctx.within(22, 16, ctx.G1);\np.addAccelVec(peers.separationVec(), 210);",
+      "enabled": true,
+      "language": "js",
+      "paramValues": {},
+      "scope": {
+        "mode": "groups",
+        "groupsMask": 2,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "kind": "motion"
+    }
+  ]
+}

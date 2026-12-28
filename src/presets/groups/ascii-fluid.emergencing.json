@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "id": "ascii-fluid",
+  "name": "液体 SPH (致敬 IOCCC 2012 流体力学)",
+  "summary": "双遍 SPH 密度核计算 / 低密表面张力吸引与高密不可压缩排斥 / 溃坝重力浪涌",
+  "config": {
+    "count": 1600,
+    "seed": 2012,
+    "boundary": "bounce",
+    "spawnLayout": "dam",
+    "ticksPerSecond": 60,
+    "damping": 0.08,
+    "initialSpeed": 0,
+    "maxSpeed": 260,
+    "cellSize": 30,
+    "colorMode": "rule",
+    "groups": [
+      {
+        "name": "G0 流体粒子",
+        "color": "#38bdf8",
+        "ratio": 100
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "sph-density",
+      "name": "密度计算 / SPH 二次核局部密度 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "js",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "// Pass 1 (IOCCC 2012 Endoh SPH): compute local density and near-field density\nconst h = param('kernel_h', 28, 12, 60, 1);\nconst nb = ctx.within(h, 56);\nlet rho = 1.0;\nlet nearRho = 0.0;\nfor (let i = 0; i < nb.count; i++) {\n  const q = 1 - nb.dist(i) / h;\n  if (q > 0) {\n    rho += q * q;\n    nearRho += q * q * q;\n  }\n}\np.setMem(0, rho);\np.setMem(1, nearRho);",
+      "paramValues": {}
+    },
+    {
+      "id": "sph-forces",
+      "name": "重力与压力 / 密度吸引排斥及粘滞力 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "js",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "// Pass 2: gravity + rest-density attraction/repulsion + viscosity + soft container walls\nconst g = param('gravity', -220, -500, 50, 5);\nconst h = param('kernel_h', 28, 12, 60, 1);\nconst restRho = param('rest_density', 4.2, 1.0, 12.0, 0.2);\nconst stiffness = param('pressure_k', 135, 20, 400, 5);\nconst nearK = param('near_repel', 215, 20, 600, 10);\nconst visc = param('viscosity', 18, 0, 80, 1);\n\np.addAccel(0, g, 0);\nconst rhoI = p.getMem(0);\nconst nearI = p.getMem(1);\nconst pressI = stiffness * (rhoI - restRho);\nconst nb = ctx.within(h, 56);\nlet ax = 0, ay = 0, az = 0;\nfor (let i = 0; i < nb.count; i++) {\n  const d = nb.dist(i);\n  if (d <= 0.001) continue;\n  const q = 1 - d / h;\n  if (q <= 0) continue;\n  const rhoJ = nb.mem(i, 0);\n  const nearJ = nb.mem(i, 1);\n  const pressJ = stiffness * (rhoJ - restRho);\n  // Repels when above rest_density; attracts (surface tension) when below rest_density\n  const pForce = 0.5 * (pressI + pressJ) * q + nearK * (nearI + nearJ) * q * q;\n  const dir = nb.dirTo(i);\n  ax -= dir.x * pForce;\n  ay -= dir.y * pForce;\n  az -= dir.z * pForce;\n  ax += (nb.vx(i) - p.vx) * visc * q;\n  ay += (nb.vy(i) - p.vy) * visc * q;\n  az += (nb.vz(i) - p.vz) * visc * q;\n}\nconst margin = 14;\nconst wallK = 30;\nif (p.x < -ctx.bounds.halfW + margin) ax += (-ctx.bounds.halfW + margin - p.x) * wallK;\nif (p.x > ctx.bounds.halfW - margin) ax -= (p.x - (ctx.bounds.halfW - margin)) * wallK;\nif (p.y < -ctx.bounds.halfH + margin) ay += (-ctx.bounds.halfH + margin - p.y) * wallK;\nif (p.y > ctx.bounds.halfH - margin) ay -= (p.y - (ctx.bounds.halfH - margin)) * wallK;\nif (ctx.dim === 3) {\n  if (p.z < -ctx.bounds.halfD + margin) az += (-ctx.bounds.halfD + margin - p.z) * wallK;\n  if (p.z > ctx.bounds.halfD - margin) az -= (p.z - (ctx.bounds.halfD - margin)) * wallK;\n}\np.addAccel(ax, ay, az);",
+      "paramValues": {}
+    },
+    {
+      "id": "sph-color",
+      "name": "显示颜色 / 水深压力蓝与浪花白沫 [全部]",
+      "kind": "color",
+      "enabled": true,
+      "language": "js",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "// Deep sapphire under high pressure -> turquoise midwater -> white foam on fast wave crests\nconst rho = p.getMem(0);\nconst foam = Math.min(1, p.speed / param('foam_speed', 165, 40, 350, 5));\nconst depth = Math.min(1, Math.max(0, (rho - 1.4) / 6.2));\nconst r = (18 + 38 * (1 - depth)) * (1 - foam) + 245 * foam;\nconst g = (92 + 120 * (1 - depth)) * (1 - foam) + 250 * foam;\nconst b = (195 + 52 * (1 - depth)) * (1 - foam) + 255 * foam;\np.setRgb(r, g, b);",
+      "paramValues": {}
+    }
+  ]
+}

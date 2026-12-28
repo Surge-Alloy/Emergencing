@@ -118,7 +118,7 @@ describe('SimClient synchronous fallback', () => {
     expect(listener).toHaveBeenCalledTimes(1);
     expect(client.getState().snapshot?.tick).toBe(0);
     client.loadPreset({ ...PRESETS[0], config: { ...PRESETS[0].config, count: 8 } });
-    expect(client.getState().rules[0].id).toBe('nearest8');
+    expect(client.getState().rules[0].id).toBe('boids-separation');
     client.setRules([rule()]);
     expect(client.getState().paramSpecs.force[0].key).toBe('force');
     client.updateRuleParams('force', { force: 24 });

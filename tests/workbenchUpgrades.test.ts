@@ -141,7 +141,7 @@ describe('application import, export and paused display round trips', () => {
     vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: createUrl, revokeObjectURL: revoke }));
     let filename = '';
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { filename = this.download; });
-    await click('[导出规则群]'); expect(filename).toBe('nearest8-cohesion.emergencing.json'); expect(createUrl).toHaveBeenCalledOnce();
+    await click('[导出规则群]'); expect(filename).toBe('boids-flocking.emergencing.json'); expect(createUrl).toHaveBeenCalledOnce();
     expect(parseRuleGroupFile(exported)).toMatchObject({ config: stored.config, rules: stored.rules });
     await act(() => vi.advanceTimersByTime(0)); expect(revoke).toHaveBeenCalledWith('blob:rule-group');
   });
@@ -159,7 +159,7 @@ describe('application import, export and paused display round trips', () => {
     expect(button('[运行]')).toBeDefined(); expect(host.textContent).toContain('自定义生命网格');
     await importRaw(raw); expect(parseWorkspace(saved.get(WORKSPACE_KEY)!)!.customPresets).toHaveLength(2);
     await act(() => root.unmount()); root = createRoot(host); await act(() => root.render(createElement(App)));
-    expect(host.querySelectorAll('[aria-label="预设方案"] option')).toHaveLength(7);
+    expect(host.querySelectorAll('[aria-label="预设方案"] option')).toHaveLength(8);
     expect(host.querySelector<HTMLElement>('[data-testid="live-frame"]')!.dataset.count).toBe('729');
   });
 });

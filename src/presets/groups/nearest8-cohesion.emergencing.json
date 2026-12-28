@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "nearest8-cohesion",
+  "name": "八邻域均值趋向 + 软核排斥",
+  "summary": "收集最近 8 个粒子位置求平均并趋向 / 近距软核防重叠",
+  "config": {
+    "count": 1800,
+    "seed": 42,
+    "boundary": "wrap",
+    "damping": 0.12,
+    "initialSpeed": 16,
+    "maxSpeed": 110,
+    "cellSize": 45,
+    "groups": [
+      {
+        "name": "G0 主群",
+        "color": "#38bdf8",
+        "ratio": 100
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "nearest8",
+      "name": "八邻域中心聚合 [全部]",
+      "code": "const radius = param('radius', 100, 20, 200, 1);\nconst cohesion = param('cohesion', 1.2, 0, 5, 0.05);\nconst comfort = param('comfort', 16, 4, 40, 1);\nconst core = param('core', 180, 0, 600, 5);\nconst nb = ctx.nearest(8, radius);\nif (nb.count > 0) {\n  p.steerToward(nb.meanPos(), cohesion, 65);\n  p.addAccelVec(nb.separationVec(comfort), core);\n}\np.damp(0.12);",
+      "enabled": true,
+      "language": "js",
+      "paramValues": {},
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "kind": "motion"
+    }
+  ]
+}

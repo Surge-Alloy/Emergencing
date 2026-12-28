@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "id": "particle-life",
+  "name": "非对称粒子生命 Particle Life",
+  "summary": "四物种非对称吸引排斥矩阵 / 自发涌现追逐滑翔体与细胞环",
+  "config": {
+    "groups": [
+      {
+        "name": "G0 族群",
+        "color": "#38bdf8",
+        "ratio": 25
+      },
+      {
+        "name": "G1 族群",
+        "color": "#f59e0b",
+        "ratio": 25
+      },
+      {
+        "name": "G2 族群",
+        "color": "#10b981",
+        "ratio": 25
+      },
+      {
+        "name": "G3 族群",
+        "color": "#fb7185",
+        "ratio": 25
+      }
+    ],
+    "count": 2200,
+    "seed": 2026,
+    "boundary": "wrap",
+    "damping": 1.8,
+    "initialSpeed": 8,
+    "maxSpeed": 125,
+    "cellSize": 50
+  },
+  "rules": [
+    {
+      "id": "life-g0",
+      "name": "物种非对称交互 [分组 G0]",
+      "code": "const radius = param('radius', 85, 30, 160, 1);\nconst core = param('core_fraction', 0.24, 0.1, 0.5, 0.01);\nconst strength = param('strength', 32, 0, 100, 1);\nconst nb = ctx.within(radius, 64);\nfor (let i = 0; i < nb.count; i++) {\n  const d = nb.dist(i) / radius;\n  if (d <= 0) continue;\n  const g = nb.group(i);\n  const affinity = g === 0 ? 0.65 : g === 1 ? 0.95 : g === 2 ? -0.5 : -0.75;\n  const force = d < core ? 3 * (d / core - 1) : affinity * (1 - Math.abs(2 * (d - core) / (1 - core) - 1));\n  p.addAccelVec(nb.dirTo(i), force * strength);\n}",
+      "enabled": true,
+      "language": "js",
+      "paramValues": {},
+      "scope": {
+        "mode": "groups",
+        "groupsMask": 1,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "kind": "motion"
+    },
+    {
+      "id": "life-g1",
+      "name": "物种非对称交互 [分组 G1]",
+      "code": "const radius = param('radius', 85, 30, 160, 1);\nconst core = param('core_fraction', 0.24, 0.1, 0.5, 0.01);\nconst strength = param('strength', 32, 0, 100, 1);\nconst nb = ctx.within(radius, 64);\nfor (let i = 0; i < nb.count; i++) {\n  const d = nb.dist(i) / radius;\n  if (d <= 0) continue;\n  const g = nb.group(i);\n  const affinity = g === 0 ? -0.35 : g === 1 ? 0.55 : g === 2 ? 1 : -0.55;\n  const force = d < core ? 3 * (d / core - 1) : affinity * (1 - Math.abs(2 * (d - core) / (1 - core) - 1));\n  p.addAccelVec(nb.dirTo(i), force * strength);\n}",
+      "enabled": true,
+      "language": "js",
+      "paramValues": {},
+      "scope": {
+        "mode": "groups",
+        "groupsMask": 2,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "kind": "motion"
+    },
+    {
+      "id": "life-g2",
+      "name": "物种非对称交互 [分组 G2]",
+      "code": "const radius = param('radius', 85, 30, 160, 1);\nconst core = param('core_fraction', 0.24, 0.1, 0.5, 0.01);\nconst strength = param('strength', 32, 0, 100, 1);\nconst nb = ctx.within(radius, 64);\nfor (let i = 0; i < nb.count; i++) {\n  const d = nb.dist(i) / radius;\n  if (d <= 0) continue;\n  const g = nb.group(i);\n  const affinity = g === 0 ? -0.7 : g === 1 ? -0.3 : g === 2 ? 0.6 : 0.95;\n  const force = d < core ? 3 * (d / core - 1) : affinity * (1 - Math.abs(2 * (d - core) / (1 - core) - 1));\n  p.addAccelVec(nb.dirTo(i), force * strength);\n}",
+      "enabled": true,
+      "language": "js",
+      "paramValues": {},
+      "scope": {
+        "mode": "groups",
+        "groupsMask": 4,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "kind": "motion"
+    },
+    {
+      "id": "life-g3",
+      "name": "物种非对称交互 [分组 G3]",
+      "code": "const radius = param('radius', 85, 30, 160, 1);\nconst core = param('core_fraction', 0.24, 0.1, 0.5, 0.01);\nconst strength = param('strength', 32, 0, 100, 1);\nconst nb = ctx.within(radius, 64);\nfor (let i = 0; i < nb.count; i++) {\n  const d = nb.dist(i) / radius;\n  if (d <= 0) continue;\n  const g = nb.group(i);\n  const affinity = g === 0 ? 0.95 : g === 1 ? -0.65 : g === 2 ? -0.25 : 0.5;\n  const force = d < core ? 3 * (d / core - 1) : affinity * (1 - Math.abs(2 * (d - core) / (1 - core) - 1));\n  p.addAccelVec(nb.dirTo(i), force * strength);\n}",
+      "enabled": true,
+      "language": "js",
+      "paramValues": {},
+      "scope": {
+        "mode": "groups",
+        "groupsMask": 8,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "kind": "motion"
+    }
+  ]
+}

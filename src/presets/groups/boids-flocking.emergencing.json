@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "id": "boids-flocking",
+  "name": "经典鸟群 Boids 三律",
+  "summary": "分离规避碰撞 / 对齐邻居平均航向 / 聚合靠拢局部中心 / 按距大部队中心距离染色",
+  "config": {
+    "count": 1400,
+    "seed": 108,
+    "boundary": "wrap",
+    "spawnLayout": "random",
+    "ticksPerSecond": 60,
+    "damping": 0.015,
+    "initialSpeed": 72,
+    "maxSpeed": 135,
+    "cellSize": 50,
+    "colorMode": "rule",
+    "groups": [
+      {
+        "name": "G0 飞鸟群",
+        "color": "#38bdf8",
+        "ratio": 100
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "boids-separation",
+      "name": "分离 / 避免近距碰撞 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "js",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "// Separation: push smoothly away from neighbors closer than sep_radius\nconst sepRadius = param('sep_radius', 22, 6, 60, 1);\nconst sepGain = param('sep_gain', 155, 0, 400, 5);\nconst nb = ctx.within(sepRadius, 24);\nif (nb.count > 0) {\n  let sx = 0, sy = 0, sz = 0;\n  for (let i = 0; i < nb.count; i++) {\n    const d = nb.dist(i);\n    if (d > 0.001) {\n      const w = 1 - d / sepRadius;\n      const dir = nb.dirTo(i);\n      sx -= dir.x * w;\n      sy -= dir.y * w;\n      sz -= dir.z * w;\n    }\n  }\n  p.addAccelVec(ctx.vec(sx, sy, sz).limit(1.6), sepGain);\n}",
+      "paramValues": {}
+    },
+    {
+      "id": "boids-alignment",
+      "name": "对齐 / 朝邻居平均方向飞行 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "js",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "// Alignment: steer toward neighbors average heading at cruise_speed\nconst alignRadius = param('align_radius', 58, 15, 150, 1);\nconst cruise = param('cruise_speed', 88, 25, 170, 1);\nconst alignGain = param('align_gain', 3.4, 0, 10, 0.1);\nconst nb = ctx.nearest(14, alignRadius);\nif (nb.count > 0) {\n  const avgVel = nb.meanVel();\n  if (avgVel.len() > 0.5) {\n    p.steerVelocity(avgVel.norm().scale(cruise), alignGain, 110);\n  }\n} else if (p.speed > 0.1) {\n  p.steerVelocity(p.vel.norm().scale(cruise), 1.2, 45);\n}",
+      "paramValues": {}
+    },
+    {
+      "id": "boids-cohesion",
+      "name": "聚合 / 向邻居中心靠拢 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "js",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "// Cohesion: steer smoothly toward local flockmates centroid\nconst cohRadius = param('coh_radius', 82, 20, 180, 1);\nconst cohGain = param('coh_gain', 1.35, 0, 6, 0.05);\nconst nb = ctx.nearest(14, cohRadius);\nif (nb.count > 0) {\n  p.steerToward(nb.meanPos(), cohGain, 62);\n}",
+      "paramValues": {}
+    },
+    {
+      "id": "boids-center-color",
+      "name": "显示颜色 / 按距大部队中心长度染色 [全部]",
+      "kind": "color",
+      "enabled": true,
+      "language": "js",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "// RGB color by distance from global flock center (warm gold core -> cyan mid -> violet edge)\nconst span = param('center_span', 260, 40, 600, 5);\nconst dist = p.pos.sub(ctx.center).len();\nconst t = Math.min(1, dist / span);\nconst r = 255 * (1 - 0.72 * t);\nconst g = 215 * (1 - 0.55 * t) + 125 * (1 - Math.abs(2 * t - 1));\nconst b = 85 + 170 * t;\np.setRgb(r, g, b);",
+      "paramValues": {}
+    }
+  ]
+}

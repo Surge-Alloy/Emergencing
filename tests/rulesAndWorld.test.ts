@@ -100,7 +100,7 @@ describe('compiler diagnostics and preset smoke tests', () => {
   });
   for (const dim of [2, 3] as const) {
     it.each(PRESETS)(`runs $id for 20 finite steps in ${dim}D`, preset => {
-      expect(PRESETS).toHaveLength(5);
+      expect(PRESETS).toHaveLength(6);
       for (const r of preset.rules) {
         expect(r.code).toMatch(/^[\x00-\x7F]+$/);
         expect(r.id).toMatch(/^[\x00-\x7F]+$/);

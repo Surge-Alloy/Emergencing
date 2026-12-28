@@ -6,6 +6,7 @@ import { NEW_RULE_CODE, API_EXAMPLES } from '../src/components/RuleWorkbench';
 import { PARTICLE_COMPLETIONS } from '../src/components/CodeEditor';
 import { JsRuleCompiler } from '../src/rules/jsCompiler';
 import { PRESETS } from '../src/presets/presets';
+import { parseRuleGroupFile } from '../src/presets/ruleGroupFile';
 import { SimClient } from '../src/worker/simClient';
 
 const root = resolve(import.meta.dirname, '..');
@@ -63,6 +64,24 @@ describe('UI copy compliance', () => {
       expect(value).not.toMatch(/\.\s*$/);
     }
   });
+  it.each(sources.filter(file => file.endsWith('.emergencing.json')))
+    ('validates JSON rule-group copy and 7-bit rule code in %s', file => {
+      const group = parseRuleGroupFile(readFileSync(file, 'utf8'))!;
+      expect(group).not.toBeNull();
+      const labels = [group.name, group.summary, ...(group.config.groups ?? []).map(g => g.name), ...group.rules.map(r => r.name)];
+      for (const label of labels) {
+        expect(label).toMatch(/[\u4e00-\u9fff]/u);
+        expect(label).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/u);
+      }
+      for (const rule of group.rules) {
+        expect(rule.code).toMatch(/^[\x00-\x7F]+$/);
+        expect(Object.keys(rule.paramValues).every(key => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key))).toBe(true);
+        const result = new JsRuleCompiler().compile(rule.code);
+        expect(result.ok).toBe(true);
+        for (const param of result.params) expect(param.key).toMatch(/^[a-zA-Z_][a-zA-Z0-9_]*$/);
+      }
+    });
+
   it('declares Chinese document language and the exact localized title', () => {
     const html = readFileSync(resolve(root, 'index.html'), 'utf8');
     expect(html).toContain('<html lang="zh-CN">');
@@ -130,7 +149,8 @@ describe('SimClient UI integration round trips', () => {
         client.stepOnce();
         const flat = client.getState().snapshot!;
         expect(flat.dim).toBe(2);
-        expect(flat.tick).toBe(3);
+        // Grid dimension changes rebuild the lattice, unlike random/dam unflattening
+        expect(flat.tick).toBe(preset.config.spawnLayout === 'grid' ? 1 : 3);
         expect(flat.positions.every((v, i) => i % 3 !== 2 || v === 0)).toBe(true);
         expect(flat.diagnostics).toEqual({});
       }

@@ -58,7 +58,8 @@ export function encodeInstanceColors(store: ParticleStore, colorMode: ColorMode,
     }
   }
   if (store.count === 0) minVal = maxVal = 0;
-  const balanced = !dynamic || maxVal - minVal <= 1e-6;
+  // Values are already Float32, so only identical samples form a constant field
+  const balanced = !dynamic || maxVal === minVal;
   let p5 = minVal, p95 = maxVal;
   const binOf = (value: number) => Math.min(127, Math.max(0, Math.floor((value - minVal) / (maxVal - minVal) * 128)));
   if (dynamic && !balanced) {
