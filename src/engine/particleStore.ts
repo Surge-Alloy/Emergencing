@@ -38,7 +38,7 @@ export class ParticleStore {
 
   constructor(capacity = 16384) {
     if (!Number.isInteger(capacity) || capacity < 1) {
-      throw new RangeError('ParticleStore capacity must be a positive integer');
+      throw new RangeError('粒子存储容量须为正整数');
     }
     this.capacity = capacity;
     this.maxCount = capacity;
@@ -67,13 +67,13 @@ export class ParticleStore {
     initialSpeed = 20, groupCount = 4,
   ): void {
     if (!Number.isInteger(count) || count < 0 || count > this.capacity) {
-      throw new RangeError('Particle count must be an integer within capacity');
+      throw new RangeError('粒子数量须为容量范围内的整数');
     }
     if (!Number.isInteger(groupCount) || groupCount < 1 || groupCount > 4) {
-      throw new RangeError('Group count must be an integer from 1 to 4');
+      throw new RangeError('分组数量须为 1 到 4 的整数');
     }
     if (!Number.isFinite(initialSpeed) || initialSpeed < 0) {
-      throw new RangeError('Initial speed must be finite and non-negative');
+      throw new RangeError('初始速率须为非负有限数');
     }
     if (
       !Number.isFinite(bounds.halfW) || bounds.halfW <= 0 ||
@@ -81,7 +81,7 @@ export class ParticleStore {
       !Number.isFinite(bounds.halfD) || bounds.halfD < 0 ||
       (dim === 3 && bounds.halfD === 0)
     ) {
-      throw new RangeError('World bounds must have positive active half extents');
+      throw new RangeError('有效世界边界的半尺寸须为正数');
     }
 
     this.count = count;
@@ -128,7 +128,7 @@ export class ParticleStore {
 
   unflattenZIfFlat(halfD: number, seed: number): void {
     if (!Number.isFinite(halfD) || halfD < 0) {
-      throw new RangeError('Half depth must be finite and non-negative');
+      throw new RangeError('深度半尺寸须为非负有限数');
     }
     for (let id = 0; id < this.count; id++) {
       if (Math.abs(this.posZ[id]) >= 1e-4) return;

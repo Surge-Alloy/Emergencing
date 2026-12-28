@@ -6,10 +6,11 @@ Users simulate thousands of particles in 2D or 3D, attach multiple synchronous r
 
 ## Non-Negotiable Invariants
 
-### 1. UI Copy & Typography Rules (STRICTLY ENFORCED BY TESTS)
-- **FORBIDDEN CHARACTERS**: Never output middle dot `·` (`\u00B7`), bullet `•` (`\u2022`), or variants (`\u2219`, `\u30FB`, `\u2027`) anywhere in visible UI strings, HTML titles, labels, badges, tooltips, or CSS `content`.
-  - Replace all separators with `/`, `|`, spaces, or bracketed tags like `[2D]`, `[3D]`, `[JS]`, `[ALL]`, `[G0]`.
-- **MINIMAL PERIODS**: Never use Chinese full-stop `。` (`\u3002`) in UI text, and avoid trailing periods `.` on UI labels, status messages, banners, descriptions, and tooltips. Prefer concise technical phrases (`[READY] 4000 PARTICLES | 60 FPS` instead of `Simulation is ready.`).
+### 1. UI Copy, Chinese Localization & Typography Rules (STRICTLY ENFORCED BY TESTS)
+- **CHINESE UI & README**: All visible UI labels, buttons, headings, tooltips, status readouts, viewport hints, metric titles, API descriptions, preset display names/summaries, rule card titles, HTML `<title>`, and `README.md` MUST be written in **Chinese** (concise technical Chinese; standard acronyms like `2D`, `3D`, `FPS`, `JS`, `DSL`, `ID`, `G0..G3`, `Y`, `Z`, `Shift`, `Ctrl+Enter`, `WebGL` remain natural).
+- **FORBIDDEN CHARACTERS**: Never output middle dot `·` (`\u00B7`), bullet `•` (`\u2022`), or variants (`\u2219`, `\u30FB`, `\u2027`) anywhere in visible UI strings, `README.md`, HTML titles, labels, badges, tooltips, or CSS `content`.
+  - Replace all separators with `/`, `|`, spaces, or bracketed tags like `[2D]`, `[3D]`, `[JS 规则]`, `[全部粒子]`, `[G0]`.
+- **MINIMAL PERIODS**: Never use Chinese full-stop `。` (`\u3002`) in UI text (`index.html` and `src/`), and avoid trailing periods `.` on UI labels, status messages, banners, descriptions, and tooltips. Prefer concise technical phrases (`步数 120 | 粒子 1800 | 60 FPS | 已选 0`). In `README.md`, also follow concise technical phrasing with minimal periods and zero `·` / `•`.
 
 ### 2. ASCII-Only Rule Code & Presets
 - Rule code (all built-in presets, code templates, `param('key', ...)` parameter names, and code comments inside rules) MUST be **100% ASCII** (`[\x00-\x7F]`).

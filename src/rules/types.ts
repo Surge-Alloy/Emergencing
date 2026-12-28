@@ -97,7 +97,7 @@ export class NeighborView {
   bind(id: number, dim: Dimension): void { this.self = id; this.dim = dim; }
   get count(): number { return this.buffer.count; }
   private check(i: number): void {
-    if (!Number.isInteger(i) || i < 0 || i >= this.count) throw new RangeError('[NEIGHBOR] Index out of range');
+    if (!Number.isInteger(i) || i < 0 || i >= this.count) throw new RangeError('[NEIGHBOR] 邻居索引超出范围');
   }
   id(i: number): number { this.check(i); return this.buffer.ids[i]; }
   dist(i: number): number { this.check(i); return Math.sqrt(this.buffer.distSq[i]); }

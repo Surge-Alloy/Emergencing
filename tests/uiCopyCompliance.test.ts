@@ -2,15 +2,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import ts from 'typescript';
+import { NEW_RULE_CODE, API_EXAMPLES } from '../src/components/RuleWorkbench';
+import { PARTICLE_COMPLETIONS } from '../src/components/CodeEditor';
+import { JsRuleCompiler } from '../src/rules/jsCompiler';
 import { PRESETS } from '../src/presets/presets';
 import { SimClient } from '../src/worker/simClient';
 
 const root = resolve(import.meta.dirname, '..');
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
-    ? files(resolve(dir, entry.name)) : /\.(ts|tsx|css)$/.test(entry.name) ? [resolve(dir, entry.name)] : []);
+    ? files(resolve(dir, entry.name)) : [resolve(dir, entry.name)]);
 }
 const sources = [resolve(root, 'index.html'), ...files(resolve(root, 'src'))];
+const readme = readFileSync(resolve(root, 'README.md'), 'utf8');
 function location(file: string, text: string, offset: number): string {
   return `${relative(root, file)}:${text.slice(0, offset).split('\n').length}`;
 }
@@ -18,7 +22,7 @@ function location(file: string, text: string, offset: number): string {
 describe('UI copy compliance', () => {
   it('contains no forbidden separators or Chinese sentence stops anywhere in source', () => {
     const violations: string[] = [];
-    for (const file of sources) {
+    for (const file of [resolve(root, 'README.md'), ...sources]) {
       const text = readFileSync(file, 'utf8');
       for (const match of text.matchAll(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]/gu)) {
         violations.push(location(file, text, match.index));
@@ -50,12 +54,55 @@ describe('UI copy compliance', () => {
     expect(violations).toEqual([]);
   });
 
-  it.each(PRESETS)('keeps every identifier, summary and rule ASCII in $id', preset => {
-    for (const value of [preset.id, preset.name, preset.summary, ...preset.rules.flatMap(r => [r.id, r.name, r.code])]) {
+  it.each(PRESETS)('keeps code and identifiers ASCII but display copy Chinese in $id', preset => {
+    for (const value of [preset.id, ...preset.rules.flatMap(r => [r.id, r.code])]) {
       expect(value).toMatch(/^[\x00-\x7F]+$/);
     }
-    for (const value of [preset.name, preset.summary, ...preset.rules.map(r => r.name)]) expect(value).not.toMatch(/\.\s*$/);
+    for (const value of [preset.name, preset.summary, ...preset.rules.map(r => r.name)]) {
+      expect(value).toMatch(/[\u4e00-\u9fff]/u);
+      expect(value).not.toMatch(/\.\s*$/);
+    }
   });
+  it('declares Chinese document language and the exact localized title', () => {
+    const html = readFileSync(resolve(root, 'index.html'), 'utf8');
+    expect(html).toContain('<html lang="zh-CN">');
+    expect(html).toContain('<title>涌现分析器 // EMERGENCING 2D 3D</title>');
+  });
+
+  it.each(['TopBar', 'RuleWorkbench', 'CodeEditor', 'MetricsPanel', 'ViewportCanvas', 'ErrorBoundary'])
+    ('contains Chinese display copy in %s', component => {
+      expect(readFileSync(resolve(root, `src/components/${component}.tsx`), 'utf8')).toMatch(/[\u4e00-\u9fff]/u);
+    });
+
+  it('documents the workflow in Chinese with executable ASCII-only JavaScript examples', () => {
+    expect(readme).toMatch(/[\u4e00-\u9fff]/u);
+    for (const text of ['Node.js 20+', 'npm install', 'npm run dev', 'npm test', 'npm run build',
+      'Shift + 左键拖拽', '[全部粒子]', '[指定分组]', '[框选子集]', '[ID 区间]', 'RuleCompilerPlugin', 'EmergenceDSL',
+      '速度对齐序参量', '平均近邻数', '平均速率', '空间聚集指数']) expect(readme).toContain(text);
+    const examples = [...readme.matchAll(/```js\r?\n([\s\S]*?)```/g)].map(match => match[1]);
+    expect(examples.length).toBeGreaterThanOrEqual(4);
+    for (const code of examples) {
+      expect(code).toMatch(/^[\x00-\x7F]+$/);
+      expect(new JsRuleCompiler().compile(code)).toMatchObject({ ok: true });
+    }
+  });
+
+  it.each([NEW_RULE_CODE, API_EXAMPLES])('keeps all starter and API templates 7-bit ASCII', code => {
+    expect(code).toMatch(/^[\x00-\x7F]+$/);
+    expect(new JsRuleCompiler().compile(code).ok).toBe(true);
+  });
+
+  it('keeps completion labels and insertions ASCII with Chinese details', () => {
+    for (const item of PARTICLE_COMPLETIONS) {
+      expect(item.label).toMatch(/^[\x00-\x7F]+$/);
+      if (item.apply !== undefined) {
+        expect(typeof item.apply).toBe('string');
+        expect(item.apply).toMatch(/^[\x00-\x7F]+$/);
+      }
+      expect(item.detail).toMatch(/[\u4e00-\u9fff]/u);
+    }
+  });
+
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -101,7 +148,7 @@ describe('SimClient UI integration round trips', () => {
       client.setRules(rules.map(rule => ({ ...rule, language: 'dsl' })));
       client.stepOnce();
       expect(client.getState().snapshot!.diagnostics[rules[0].id])
-        .toBe('[DSL] COMPILER RESERVED FOR PHASE 2 / SWITCH TO [JS]');
+        .toBe('[DSL] 第二阶段接入专属规则语言 / 当前请切换至 [JS 规则]');
       expect(client.getState().rules[0].code).toBe(rules[0].code);
       client.setRules(rules);
       client.stepOnce();

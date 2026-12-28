@@ -43,17 +43,17 @@ export class SimulationWorld {
   setConfig(partial: Partial<WorldConfig>): void {
     const old = this.config;
     const next: WorldConfig = { ...old, ...partial, bounds: Object.freeze({ ...old.bounds, ...partial.bounds }) };
-    if (next.dim !== 2 && next.dim !== 3) throw new RangeError('Dimension must be 2 or 3');
-    if (!Number.isInteger(next.count) || next.count < 0 || next.count > this.store.capacity) throw new RangeError('Count exceeds particle capacity');
-    if (!Number.isFinite(next.seed)) throw new RangeError('Seed must be finite');
+    if (next.dim !== 2 && next.dim !== 3) throw new RangeError('空间维度必须为 2 或 3');
+    if (!Number.isInteger(next.count) || next.count < 0 || next.count > this.store.capacity) throw new RangeError('粒子数量超出容量范围');
+    if (!Number.isFinite(next.seed)) throw new RangeError('种子必须是有限数');
     for (const value of [next.dt, next.cellSize, next.bounds.halfW, next.bounds.halfH]) {
-      if (!Number.isFinite(value) || value <= 0) throw new RangeError('Time step, cell size and active bounds must be positive');
+      if (!Number.isFinite(value) || value <= 0) throw new RangeError('时间步长 / 网格尺寸 / 有效边界须为正数');
     }
     for (const value of [next.bounds.halfD, next.damping, next.maxSpeed, next.initialSpeed]) {
-      if (!Number.isFinite(value) || value < 0) throw new RangeError('Depth, damping and speeds must be finite and non-negative');
+      if (!Number.isFinite(value) || value < 0) throw new RangeError('深度 / 阻尼 / 速率须为非负有限数');
     }
-    if (next.dim === 3 && next.bounds.halfD === 0) throw new RangeError('3D depth must be positive');
-    if (!['wrap', 'bounce'].includes(next.boundary) || !['group', 'speed', 'density'].includes(next.colorMode)) throw new RangeError('Invalid boundary or color mode');
+    if (next.dim === 3 && next.bounds.halfD === 0) throw new RangeError('3D 深度须为正数');
+    if (!['wrap', 'bounce'].includes(next.boundary) || !['group', 'speed', 'density'].includes(next.colorMode)) throw new RangeError('边界模式或着色模式无效');
     this.config = next;
     if (next.count !== old.count || next.seed !== old.seed) this.reset();
     else if (next.dim !== old.dim) {
@@ -79,7 +79,7 @@ export class SimulationWorld {
     for (const spec of this.rules) {
       const result = this.registry.compile(spec.language, spec.code);
       Object.defineProperty(this.paramSpecs, spec.id, { value: result.params, enumerable: true, configurable: true });
-      if (!result.ok || !result.execute) { this.recordDiagnostic(spec.id, result.error ?? '[COMPILE ERROR] Missing executable'); continue; }
+      if (!result.ok || !result.execute) { this.recordDiagnostic(spec.id, result.error ?? '[COMPILE ERROR] 缺少可执行规则'); continue; }
       for (const param of result.params) {
         if (!Object.hasOwn(spec.paramValues, param.key) || !Number.isFinite(spec.paramValues[param.key])) {
           Object.defineProperty(spec.paramValues, param.key, { value: param.defaultValue, writable: true, enumerable: true, configurable: true });
@@ -114,7 +114,7 @@ export class SimulationWorld {
   }
   clearSelection(): void { this.store.selected.fill(0); }
   step(substeps = 1): void {
-    if (!Number.isInteger(substeps) || substeps < 0) throw new RangeError('Substeps must be a non-negative integer');
+    if (!Number.isInteger(substeps) || substeps < 0) throw new RangeError('子步数须为非负整数');
     const s = this.store, c = this.config;
     for (let step = 0; step < substeps; step++) {
       s.nextMem.set(s.mem.subarray(0, s.count * 4));
@@ -131,7 +131,7 @@ export class SimulationWorld {
           try { rule.execute(this.cursor, this.ctx, rule.lookup); }
           catch (error) {
             rule.failed = true;
-            this.recordDiagnostic(rule.spec.id, '[RUNTIME ERROR] ' + conciseDiagnostic(error));
+            this.recordDiagnostic(rule.spec.id, '[运行错误] ' + conciseDiagnostic(error));
             break;
           }
         }

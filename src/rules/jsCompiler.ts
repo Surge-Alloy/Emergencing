@@ -9,14 +9,15 @@ import type { ExecutableRuleFn, ParamFn, RuleCompileResult, RuleCompilerPlugin }
 export function conciseDiagnostic(error: unknown): string {
   return (error instanceof Error ? error.message : String(error))
     .replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/')
-    .replace(/\s+/g, ' ').slice(0, 240).replace(/[.\s]+$/, '') || 'Unknown error';
+    .replace('[BUDGET] Loop iteration limit exceeded', '[BUDGET] 循环迭代次数超出上限')
+    .replace(/\s+/g, ' ').slice(0, 240).replace(/[.\s]+$/, '') || '未知错误';
 }
 export function assertParam(key: string, defaultValue: number, min = -100, max = 100, step = 0.1): void {
   if (typeof key !== 'string' || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) {
-    throw new Error('[PARAM] Key must be an ASCII identifier');
+    throw new Error('[PARAM] 参数名必须是 ASCII 标识符');
   }
   if (!Number.isFinite(defaultValue) || !Number.isFinite(min) || !Number.isFinite(max) || !Number.isFinite(step) || min > max || step <= 0) {
-    throw new Error('[PARAM] Expected finite default and ordered bounds with positive step');
+    throw new Error('[PARAM] 默认值与边界须为有限数 / 下界不得大于上界 / 步长须为正数');
   }
 }
 export function validateParam(key: string, defaultValue: number, min = -100, max = 100, step = 0.1): RuleParamSpec {
@@ -36,7 +37,7 @@ export class JsRuleCompiler implements RuleCompilerPlugin {
     let line = 1;
     for (let i = 0; i < source.length; i++) {
       if (source.charCodeAt(i) > 127) return { ok: false, params: [],
-        error: '[ASCII ONLY] Non-ASCII character on line ' + line, errorLine: line };
+        error: '[ASCII ONLY] 第 ' + line + ' 行包含非英文字符 / 规则代码与参数名请保持纯英文', errorLine: line };
       if (source[i] === '\n' || (source[i] === '\r' && source[i + 1] !== '\n')) line++;
     }
     const specs = new Map<string, RuleParamSpec>();
@@ -57,15 +58,15 @@ export class JsRuleCompiler implements RuleCompilerPlugin {
           errorLine = source.slice(0, node.from).split(/\r\n?|\n/).length;
           throw new Error(message);
         };
-        if (node.type.isError) fail('[SYNTAX] Invalid JavaScript');
+        if (node.type.isError) fail('[SYNTAX] JavaScript 语法无效');
         if ((node.name === 'VariableName' || node.name === 'VariableDefinition') &&
           (text === 'eval' || text === '__ops' || /\\u/.test(text))) {
-          fail('[SANDBOX] Reserved identifier');
+          fail('[SANDBOX] 不可使用保留标识符');
         }
         if (['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoStatement'].includes(node.name)) {
           const syntax = node.node;
           const body = node.name === 'DoStatement' ? syntax.firstChild?.nextSibling : syntax.lastChild;
-          if (!body) return fail('[SYNTAX] Missing loop body');
+          if (!body) return fail('[SYNTAX] 缺少循环体');
           if (body.name === 'Block') edits.push({ at: body.from + 1, text: guard });
           else {
             // Wrap single statements too, preserving continue, break, labels and else.
@@ -83,7 +84,7 @@ export class JsRuleCompiler implements RuleCompilerPlugin {
           if (values[0]?.name === 'String') {
             // Only a parser-confirmed single literal is evaluated, never an expression.
             const key: string = new Function('"use strict"; return (' + values[0].text + ')')();
-            if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) fail('[PARAM] Key must be an ASCII identifier');
+            if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) fail('[PARAM] 参数名必须是 ASCII 标识符');
             const numbers = values.slice(1).map(v => v.text.replace(/\s/g, ''));
             if (numbers.length >= 1 && numbers.length <= 4 && numbers.every(n => numberLiteral.test(n))) {
               collect(key, Number(numbers[0]), numbers[1] === undefined ? undefined : Number(numbers[1]),

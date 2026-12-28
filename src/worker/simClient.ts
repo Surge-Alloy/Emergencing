@@ -28,7 +28,7 @@ export type SimClientStateListener = (payload: {
 }) => void;
 
 const TIMEOUT = 800;
-const TIMEOUT_DIAGNOSTIC = '[TIMEOUT] WORKER RESET / RULE DISABLED';
+const TIMEOUT_DIAGNOSTIC = '[TIMEOUT] 规则执行超时 / 已自动重启工作线程并停用该规则';
 const copyRules = (rules: RuleSpec[]): RuleSpec[] => rules.map(r => ({ ...r, scope: { ...r.scope }, paramValues: { ...r.paramValues } }));
 
 function sameRule(a: RuleSpec | undefined, b: RuleSpec): boolean {
@@ -85,7 +85,7 @@ export class SimClient {
         };
         worker.onerror = event => {
           event.preventDefault();
-          if (this.worker === worker && !this.disposed) this.recover('[WORKER ERROR] ' + conciseDiagnostic(event.message));
+          if (this.worker === worker && !this.disposed) this.recover('[工作线程错误] ' + conciseDiagnostic(event.message));
         };
         this.lastMessageAt = performance.now();
         this.send({ type: 'init', config: this.config, rules: this.transportRules(), playing: this.playing });

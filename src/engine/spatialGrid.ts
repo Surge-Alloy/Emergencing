@@ -13,7 +13,7 @@ export class NeighborBuffer {
 
   constructor(readonly capacity = 128) {
     if (!Number.isInteger(capacity) || capacity < 1) {
-      throw new RangeError('Neighbor capacity must be a positive integer');
+      throw new RangeError('邻居缓冲容量须为正整数');
     }
     this.ids = new Int32Array(capacity);
     this.distSq = new Float32Array(capacity);
@@ -83,17 +83,17 @@ export class SpatialHashGrid {
 
   constructor(readonly maxParticles = 16384) {
     if (!Number.isInteger(maxParticles) || maxParticles < 1) {
-      throw new RangeError('Grid particle capacity must be a positive integer');
+      throw new RangeError('网格粒子容量须为正整数');
     }
     this.next = new Int32Array(maxParticles).fill(-1);
   }
 
   build(store: ParticleStore, cellSize: number, dim: Dimension, boundary: BoundaryMode, bounds: WorldBounds): void {
     if (!Number.isFinite(cellSize) || cellSize <= 0) {
-      throw new RangeError('Cell size must be finite and positive');
+      throw new RangeError('网格尺寸须为正有限数');
     }
     if (!Number.isInteger(store.count) || store.count < 0 || store.count > this.maxParticles || store.count > store.capacity) {
-      throw new RangeError('Active particle count exceeds grid or store capacity');
+      throw new RangeError('当前粒子数超出网格或存储容量');
     }
     if (
       !Number.isFinite(bounds.halfW) || bounds.halfW <= 0 ||
@@ -101,7 +101,7 @@ export class SpatialHashGrid {
       !Number.isFinite(bounds.halfD) || bounds.halfD < 0 ||
       (dim === 3 && bounds.halfD === 0)
     ) {
-      throw new RangeError('World bounds must have positive active half extents');
+      throw new RangeError('有效世界边界的半尺寸须为正数');
     }
     this.dim = dim;
     this.boundary = boundary;
@@ -160,7 +160,7 @@ export class SpatialHashGrid {
     groupMask: number, out: NeighborBuffer, nearest: boolean,
   ): NeighborBuffer {
     out.count = 0;
-    if (!this.built) throw new Error('Build the spatial grid before querying');
+    if (!this.built) throw new Error('请先构建空间网格再查询');
     const limit = Math.min(out.capacity, Math.floor(requested));
     if (
       !(limit > 0) || !(radius >= 0) || (groupMask & 15) === 0 ||

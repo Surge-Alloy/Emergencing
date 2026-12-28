@@ -2,7 +2,7 @@ import type { RuleSpec, WorldConfig } from './engine/types';
 import { DEFAULT_WORLD_CONFIG } from './engine/world';
 import { PRESETS } from './presets/presets';
 
-export const WORKSPACE_KEY = 'emergencing.workspace.v1';
+export const WORKSPACE_KEY = 'emergencing.workspace.v2';
 export interface Workspace { presetId: string; config: WorldConfig; rules: RuleSpec[] }
 export function defaultWorkspace(): Workspace {
   const preset = PRESETS[0];
@@ -15,7 +15,12 @@ const finite = (value: unknown): value is number => typeof value === 'number' &&
 const integer = (value: unknown): value is number => finite(value) && Number.isInteger(value) && value >= 0;
 const member = (value: unknown, options: string[]): value is string => typeof value === 'string' && options.includes(value);
 const ascii = (value: unknown): value is string => typeof value === 'string' && /^[\x00-\x7F]*$/.test(value);
-const cleanName = (value: unknown): value is string => typeof value === 'string' && /^[\x20-\x7E]*$/.test(value) && !/[\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/.test(value);
+const cleanName = (value: unknown): value is string => typeof value === 'string' && value.length <= 100 && !/[\x00-\x1F\x7F\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/u.test(value);
+
+export function sanitizeRuleName(value: string): string {
+  return value.replace(/[\x00-\x1F\x7F\u00B7\u2022\u2219\u30FB\u2027\u3002]/gu, '')
+    .slice(0, 100).replace(/\.[.\s]*$/u, '');
+}
 
 export function parseWorkspace(raw: string | null): Workspace | null {
   if (!raw) return null;

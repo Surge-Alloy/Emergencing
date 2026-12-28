@@ -34,7 +34,7 @@ export default function App() {
   const serialized = JSON.stringify({ presetId, config: state.config, rules: state.rules });
   useEffect(() => {
     try { localStorage.setItem(WORKSPACE_KEY, serialized); setStorageWarning(''); }
-    catch { setStorageWarning('[STORAGE UNAVAILABLE] WORKSPACE NOT SAVED / SESSION STILL ACTIVE'); }
+    catch { setStorageWarning('[本地存储不可用] 当前会话未持久化但可正常运行'); }
   }, [serialized]);
 
   const run = (action: (client: SimClient) => void) => {
@@ -75,7 +75,7 @@ export default function App() {
     const rules = client.getState().rules;
     const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    client.setRules([...rules, { id: `custom-${id}`, name: 'Custom Particle Rule', enabled: true,
+    client.setRules([...rules, { id: `custom-${id}`, name: '自定义粒子规则', enabled: true,
       language: 'js', scope: { mode: 'all', groupsMask: 15, rangeStart: 0, rangeEnd: Math.max(0, state.config.count - 1) },
       code: NEW_RULE_CODE, paramValues: {} }]);
   });
@@ -84,12 +84,12 @@ export default function App() {
     <TopBar config={state.config} playing={state.playing} snapshot={state.snapshot} presetId={presetId} onConfig={onConfig}
       onTogglePlaying={() => run(client => client.togglePlaying())} onStep={() => run(client => client.stepOnce())}
       onReset={() => run(client => client.reset())} onPreset={onPreset} onResetDefault={resetDefault} />
-    <section className="simulation-area" aria-label="Particle analyzer">
+    <section className="simulation-area" aria-label="粒子涌现分析器">
       <div className="viewport-shell">
-        <div className="viewport-heading"><span className="status-light" /><span>[LIVE FIELD] {state.config.dim}D / Y-UP</span>
-          <span className="muted">SYNCHRONOUS RULE ENGINE</span></div>
+        <div className="viewport-heading"><span className="status-light" /><span>[实时场域] {state.config.dim}D / Y轴向上</span>
+          <span className="muted">同步双缓冲规则引擎</span></div>
         {storageWarning && <div className="storage-warning" role="status">{storageWarning}</div>}
-        <div className="viewport-content"><ErrorBoundary label="VIEWPORT"><ViewportCanvas snapshot={state.snapshot} dim={state.config.dim} bounds={state.config.bounds}
+        <div className="viewport-content"><ErrorBoundary label="视口"><ViewportCanvas snapshot={state.snapshot} dim={state.config.dim} bounds={state.config.bounds}
           onBoxSelect={(ids, additive) => run(client => client.selectParticles(ids, additive))}
           onClearSelection={() => run(client => client.clearSelection())} /></ErrorBoundary></div>
       </div>

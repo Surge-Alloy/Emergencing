@@ -18,34 +18,34 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
   const preset = PRESETS.find(item => item.id === presetId) ?? PRESETS[0];
   const counts = [...new Set([600, 1200, 1800, 3000, 5000, 8000, config.count])].sort((a, b) => a - b);
   return <header className="top-bar">
-    <div className="brand"><h1>[EMERGENCING]</h1><span>2D / 3D PARTICLE ANALYZER</span></div>
+    <div className="brand"><h1>[涌现分析器]</h1><span>EMERGENCING // 2D / 3D 粒子规则实验台</span></div>
     <div className="top-controls">
       <div className="control-row">
-        <div className="button-group" aria-label="Dimensions">{([2, 3] as const).map(dim =>
+        <div className="button-group" aria-label="空间维度">{([2, 3] as const).map(dim =>
           <button key={dim} aria-pressed={config.dim === dim} onClick={() => onConfig({ dim })}>[{dim}D]</button>)}</div>
-        <div className="button-group" aria-label="Playback">
-          <button className="primary" onClick={onTogglePlaying}>{playing ? '[PAUSE]' : '[PLAY]'}</button>
-          <button onClick={onStep}>[STEP]</button><button onClick={onReset}>[RESET]</button>
+        <div className="button-group" aria-label="仿真控制">
+          <button className="primary" onClick={onTogglePlaying}>{playing ? '[暂停]' : '[运行]'}</button>
+          <button onClick={onStep}>[单步]</button><button onClick={onReset}>[重置]</button>
         </div>
-        <label className="inline-label">PARTICLES <select aria-label="Particle count" value={config.count}
+        <label className="inline-label">粒子数 <select aria-label="粒子数量" value={config.count}
           onChange={event => onConfig({ count: Number(event.target.value) })}>
           {counts.map(count => <option key={count} value={count}>{count}</option>)}
         </select></label>
-        <div className="button-group" aria-label="Boundary">{(['wrap', 'bounce'] as const).map(boundary =>
-          <button key={boundary} aria-pressed={config.boundary === boundary} onClick={() => onConfig({ boundary })}>[{boundary.toUpperCase()}]</button>)}</div>
-        <div className="button-group" aria-label="Particle colors">{(['group', 'speed', 'density'] as const).map(colorMode =>
-          <button key={colorMode} aria-pressed={config.colorMode === colorMode} onClick={() => onConfig({ colorMode })}>[{colorMode.toUpperCase()}]</button>)}</div>
+        <div className="button-group" aria-label="边界模式">{(['wrap', 'bounce'] as const).map(boundary =>
+          <button key={boundary} aria-pressed={config.boundary === boundary} onClick={() => onConfig({ boundary })}>{boundary === 'wrap' ? '[环面穿越]' : '[弹性边界]'}</button>)}</div>
+        <div className="button-group" aria-label="着色模式">{(['group', 'speed', 'density'] as const).map(colorMode =>
+          <button key={colorMode} aria-pressed={config.colorMode === colorMode} onClick={() => onConfig({ colorMode })}>{colorMode === 'group' ? '[按分组]' : colorMode === 'speed' ? '[按速率]' : '[按密度]'}</button>)}</div>
       </div>
       <div className="control-row preset-row">
-        <label className="inline-label">PRESET <select aria-label="Simulation preset" value={presetId} onChange={event => onPreset(event.target.value)}>
+        <label className="inline-label">预设方案 <select aria-label="预设方案" value={presetId} onChange={event => onPreset(event.target.value)}>
           {PRESETS.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>
         <span className="preset-summary">{preset.summary}</span>
-        <button onClick={onResetDefault}>[RESET DEFAULT]</button>
+        <button onClick={onResetDefault}>[恢复默认]</button>
       </div>
     </div>
-    <output className="telemetry" aria-label="Live telemetry">
-      TICK {snapshot?.tick ?? 0} | {snapshot?.count ?? config.count} PARTICLES | {Math.round(snapshot?.fps ?? 0)} FPS | SELECTED {snapshot?.selectedCount ?? 0}
+    <output className="telemetry" aria-label="实时状态">
+      步数 {snapshot?.tick ?? 0} | 粒子 {snapshot?.count ?? config.count} | {Math.round(snapshot?.fps ?? 0)} FPS | 已选 {snapshot?.selectedCount ?? 0}
     </output>
   </header>;
 }

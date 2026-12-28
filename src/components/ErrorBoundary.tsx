@@ -1,7 +1,7 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
 
-const UNKNOWN_FAULT = 'UNKNOWN RUNTIME EXCEPTION';
+const UNKNOWN_FAULT = '未知运行异常';
 
 export function sanitizeFaultText(input: unknown): string {
   let text: string;
@@ -19,7 +19,7 @@ export class ErrorBoundary extends Component<{ label: string; children: ReactNod
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error(`[RUNTIME FAULT // ${sanitizeFaultText(this.props.label)}]`,
+    console.error(`[运行异常 // ${sanitizeFaultText(this.props.label)}]`,
       sanitizeFaultText(error), sanitizeFaultText(info.componentStack ?? ''));
   }
 
@@ -30,11 +30,11 @@ export class ErrorBoundary extends Component<{ label: string; children: ReactNod
     const message = sanitizeFaultText(error.message).trim() || UNKNOWN_FAULT;
     const summary = name ? `${name}: ${message}` : message;
     const stack = error.stack ? sanitizeFaultText(error.stack).split(/\r?\n/).slice(0, 12).join('\n') : '';
-    return <section className="runtime-fault" role="alert" aria-label={`Runtime fault ${this.props.label}`}>
-      <h2>[RUNTIME FAULT // {this.props.label}]</h2>
+    return <section className="runtime-fault" role="alert" aria-label={`运行异常 ${this.props.label}`}>
+      <h2>[运行异常 // {this.props.label}]</h2>
       <p>{summary}</p>
       {stack && <pre>{stack}</pre>}
-      <button type="button" onClick={() => this.setState({ error: null })}>[RETRY COMPONENT]</button>
+      <button type="button" onClick={() => this.setState({ error: null })}>[重试组件]</button>
     </section>;
   }
 }
@@ -50,7 +50,7 @@ export function installWindowFaultHandlers(
     panel.className = 'runtime-fault';
     panel.setAttribute('role', 'alert');
     const stack = reason instanceof Error ? reason.stack : undefined;
-    panel.textContent = `[RUNTIME FAULT // WINDOW]\n${sanitizeFaultText(reason) || UNKNOWN_FAULT}${stack ? `\n${sanitizeFaultText(stack)}` : ''}`;
+    panel.textContent = `[运行异常 // 全局窗口]\n${sanitizeFaultText(reason) || UNKNOWN_FAULT}${stack ? `\n${sanitizeFaultText(stack)}` : ''}`;
     root.replaceChildren(panel);
   };
   const onError = (event: ErrorEvent) => showFault(event.error ?? event.message);

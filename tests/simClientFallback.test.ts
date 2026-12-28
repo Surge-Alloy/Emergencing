@@ -236,7 +236,7 @@ describe('Worker watchdog and protocol', () => {
     const second = ControlledWorker.instances[1];
     expect(first.terminate).toHaveBeenCalledOnce();
     expect(client.getState().rules.map(r => [r.id, r.enabled])).toEqual([['edited', false], ['unchanged', true]]);
-    expect(client.getState().snapshot!.diagnostics.edited).toBe('[TIMEOUT] WORKER RESET / RULE DISABLED');
+    expect(client.getState().snapshot!.diagnostics.edited).toBe('[TIMEOUT] 规则执行超时 / 已自动重启工作线程并停用该规则');
     expect(listener.mock.lastCall![0].rules[0].enabled).toBe(false);
     expect(second.messages[0]).toMatchObject({ type: 'init', config: { count: 2, dim: 3 }, playing: true,
       rules: [{ id: 'edited', enabled: false, code: '', paramValues: { force: 60 } }, { id: 'unchanged', enabled: true }] });

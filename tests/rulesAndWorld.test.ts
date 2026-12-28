@@ -91,17 +91,20 @@ describe('compiler diagnostics and preset smoke tests', () => {
     }
   });
   it('rejects infinite loops without hanging', () => {
-    expect(compiler.compile('while(true){}').error).toContain('[BUDGET]');
+    expect(compiler.compile('while(true){}').error).toBe('[BUDGET] 循环迭代次数超出上限');
+    expect(compiler.compile('p.damp(0);\n// \u4e2d').error).toBe('[ASCII ONLY] 第 2 行包含非英文字符 / 规则代码与参数名请保持纯英文');
   });
   it('reserves the DSL compiler', () => {
     expect(createDefaultCompilerRegistry().compile('dsl', '')).toEqual({ ok: false, params: [],
-      error: '[DSL] COMPILER RESERVED FOR PHASE 2 / SWITCH TO [JS]' });
+      error: '[DSL] 第二阶段接入专属规则语言 / 当前请切换至 [JS 规则]' });
   });
   for (const dim of [2, 3] as const) {
     it.each(PRESETS)(`runs $id for 20 finite steps in ${dim}D`, preset => {
       expect(PRESETS).toHaveLength(5);
       for (const r of preset.rules) {
-        expect(r.code + r.name).toMatch(/^[\x00-\x7F]*$/);
+        expect(r.code).toMatch(/^[\x00-\x7F]+$/);
+        expect(r.id).toMatch(/^[\x00-\x7F]+$/);
+        expect(r.name).toMatch(/[\u4e00-\u9fff]/u);
         expect(compiler.compile(r.code).ok).toBe(true);
       }
       expect(preset.name + preset.summary).not.toMatch(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]|\.$/);
@@ -339,14 +342,14 @@ describe('world state, integration and diagnostics', () => {
     w.setRules([rule('if(ctx.tick > 0) throw new Error("broken."); p.addAccel(60,0);'),
       { ...rule('p.addAccel(0,60);'), id: 'healthy' }]);
     w.step(3); expect(w.tick).toBe(3); expect(w.store.velX[0]).toBe(1); expect(w.store.velY[0]).toBe(3);
-    expect(w.getRuleDiagnostics().test).toBe('[RUNTIME ERROR] broken');
+    expect(w.getRuleDiagnostics().test).toBe('[运行错误] broken');
     const diag = w.getRuleDiagnostics(); diag.test = 'changed'; expect(w.getRuleDiagnostics().test).not.toBe('changed');
     w.setRules([rule('p.addAccel(60,0);')]); expect(w.getRuleDiagnostics()).toEqual({});
   });
   it('enforces the loop budget at runtime as well as compilation', () => {
     const w = world(2, 1); w.setRules([rule('if(ctx.tick > 0) { while(true) {} }')]);
     expect(w.getRuleDiagnostics()).toEqual({}); w.step(3);
-    expect(w.tick).toBe(3); expect(w.getRuleDiagnostics().test).toContain('[RUNTIME ERROR] [BUDGET]');
+    expect(w.tick).toBe(3); expect(w.getRuleDiagnostics().test).toContain('[运行错误] [BUDGET]');
   });
   it('retains compile diagnostics and skips disabled rules', () => {
     const w = world(2, 1); w.setRules([rule('noSuchVariable()'), { ...rule('p.addAccel(60,0);'), id: 'off', enabled: false }]);

@@ -61,7 +61,7 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
     } catch {
       try { renderer = new THREE.WebGLRenderer({ antialias: false }); }
       catch {
-        setError('[WEBGL UNAVAILABLE] CHECK BROWSER GRAPHICS SUPPORT');
+        setError('[WebGL 不可用] 请检查浏览器硬件加速设置');
         return;
       }
     }
@@ -191,7 +191,7 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
       } catch {
         active = false;
         cancelAnimationFrame(animationFrame);
-        setError('[WEBGL FAULT] RENDERING HALTED');
+        setError('[WebGL 渲染异常] 画面更新已中止');
         return;
       }
       animationFrame = requestAnimationFrame(render);
@@ -313,17 +313,17 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
   }, [dim, halfW, halfH, halfD]);
 
   return (
-    <div ref={containerRef} tabIndex={0} role="region" aria-label="Particle simulation viewport"
+    <div ref={containerRef} tabIndex={0} role="region" aria-label="粒子仿真视口"
       style={{ position: 'relative', width: '100%', height: '100%', minWidth: 0, minHeight: 0, overflow: 'hidden', background: '#070b12' }}>
       <div ref={marqueeRef} aria-hidden="true" style={{ position: 'absolute', display: 'none', pointerEvents: 'none', zIndex: 2,
         boxSizing: 'border-box', border: '1px solid #38bdf8', background: 'rgba(56, 189, 248, 0.12)' }} />
       <button type="button" onClick={() => resetCameraRef.current()} style={{ ...overlayStyle, right: 12, top: 12,
         border: '1px solid #33465e', background: '#0b1422', color: '#bae6fd', padding: '6px 9px', cursor: 'pointer' }}>
-        [RESET CAMERA]
+        [重置视角]
       </button>
       <div style={{ ...overlayStyle, bottom: 12, left: 12, right: 12, pointerEvents: 'none' }}>
-        {dim === 2 ? '[2D ORTHO] DRAG PAN | WHEEL ZOOM | SHIFT+DRAG SELECT'
-          : '[3D ORBIT] DRAG ORBIT | RIGHT-DRAG PAN | SHIFT+DRAG SELECT'}
+        {dim === 2 ? '[2D 正交视图] 左键拖拽平移 | 滚轮缩放 | Shift+拖拽框选粒子'
+          : '[3D 轨道视图] 左键旋转 | 右键平移 | 滚轮缩放 | Shift+拖拽框选粒子'}
       </div>
       {error && <div role="status" style={{ ...overlayStyle, top: '50%', left: 12 }}>{error}</div>}
     </div>

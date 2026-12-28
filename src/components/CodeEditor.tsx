@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { EditorView, keymap } from '@codemirror/view';
-import { EditorSelection, Prec, Transaction } from '@codemirror/state';
+import { EditorSelection, EditorState, Prec, Transaction } from '@codemirror/state';
 import { basicSetup } from 'codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 import { oneDark } from '@codemirror/theme-one-dark';
@@ -19,21 +19,29 @@ const methods = (prefix: string, entries: Record<string, string>): Completion[] 
   Object.entries(entries).map(([name, detail]) => ({ label: `${prefix}.${name}`, type: 'function', detail }));
 
 export const PARTICLE_COMPLETIONS: Completion[] = [
-  ...properties('p', ['x', 'y', 'z', 'vx', 'vy', 'vz', 'pos', 'vel', 'speed', 'mass', 'group', 'selected', 'id'], 'Snapshot readout'),
+  ...properties('p', ['x', 'y', 'z', 'vx', 'vy', 'vz', 'pos', 'vel', 'speed', 'mass', 'group', 'selected', 'id'], '只读粒子快照属性'),
   ...methods('p', {
-    addForce: '(fx, fy, fz = 0)', addForceVec: '(vec, scale = 1)',
-    addAccel: '(ax, ay, az = 0)', addAccelVec: '(vec, scale = 1)', addVel: '(vx, vy, vz = 0)',
-    steerToward: '(target, gain = 1, maxAccel = 80)', steerVelocity: '(velocity, gain = 1, maxAccel = 80)',
-    repelFrom: '(target, strength = 50, minDist = 2)', damp: '(rate)', getMem: '(slot)', setMem: '(slot, value)',
+    addForce: '施加力 (fx, fy, fz = 0)', addForceVec: '施加向量力 (vec, scale = 1)',
+    addAccel: '施加加速度 (ax, ay, az = 0)', addAccelVec: '施加向量加速度 (vec, scale = 1)',
+    addVel: '叠加速度改变量 (vx, vy, vz = 0)',
+    steerToward: '趋向目标坐标 (target, gain = 1, maxAccel = 80)', steerVelocity: '对齐目标速度 (velocity, gain = 1, maxAccel = 80)',
+    repelFrom: '远离目标排斥 (target, strength = 50, minDist = 2)', damp: '速度阻尼衰减 (rate)',
+    getMem: '读取持久槽位 (0..3)', setMem: '写入持久槽位 (slot, value)',
   }),
-  ...methods('ctx', { nearest: '(k, maxRadius = 120, mask = 15)', within: '(radius, maxCount = 48, mask = 15)',
-    vec: '(x, y, z = 0)', rand: 'Deterministic random [0, 1)' }),
-  ...properties('ctx', ['dt', 'time', 'tick', 'dim', 'count', 'bounds', 'G0', 'G1', 'G2', 'G3', 'ALL'], 'World readout'),
-  ...properties('nb', ['count'], 'Neighbor count'),
-  ...methods('nb', { meanPos: '() / minimum-image centroid', meanVel: '() / mean velocity',
-    separationVec: '(comfortDist = 12)', dist: '(i)', group: '(i)', dirTo: '(i)', id: '(i)',
-    x: '(i)', y: '(i)', z: '(i)', vx: '(i)', vy: '(i)', vz: '(i)' }),
-  { label: 'param', type: 'function', detail: 'Live numeric parameter', apply: "param('gain', 1.0, 0, 10, 0.1)" },
+  ...methods('ctx', {
+    nearest: '查找最近 k 个邻居 (k, maxRadius = 120, mask = 15)', within: '查找半径内邻居 (radius, maxCount = 48, mask = 15)',
+    vec: '分配临时三维向量 (x, y, z = 0)', rand: '确定性随机数 [0, 1)',
+  }),
+  ...properties('ctx', ['dt', 'time', 'tick', 'dim', 'count', 'bounds', 'G0', 'G1', 'G2', 'G3', 'ALL'], '全局环境只读属性'),
+  ...properties('nb', ['count'], '当前匹配邻居数'),
+  ...methods('nb', {
+    meanPos: '邻居位置均值 / 支持环面最小镜像', meanVel: '邻居速度均值',
+    separationVec: '近距分离排斥向量 (comfortDist = 12)', dist: '邻居距离 (i)', group: '邻居分组编号 (i)',
+    dirTo: '指向邻居的单位向量 (i)', id: '邻居粒子 ID (i)',
+    x: '邻居 X 坐标 (i)', y: '邻居 Y 坐标 (i)', z: '邻居 Z 坐标 (i)',
+    vx: '邻居 X 轴速度 (i)', vy: '邻居 Y 轴速度 (i)', vz: '邻居 Z 轴速度 (i)',
+  }),
+  { label: 'param', type: 'function', detail: '注册实时参数滑块', apply: "param('gain', 1.0, 0, 10, 0.1)" },
 ];
 
 export function particleCompletions(context: CompletionContext) {
@@ -70,12 +78,22 @@ export function CodeEditor({ value, onChange, onApply, height = 220 }: CodeEdito
     const view = new EditorView({
       parent, doc: valueRef.current,
       extensions: [basicSetup, javascript(), oneDark,
+        EditorState.phrases.of({
+          'Completions': '代码补全', 'Find': '查找', 'Replace': '替换', 'next': '下一个', 'previous': '上一个',
+          'all': '全部匹配', 'match case': '区分大小写', 'regexp': '正则表达式', 'by word': '完整单词',
+          'replace': '替换', 'replace all': '全部替换', 'close': '关闭', 'Go to line': '跳转到行', 'go': '跳转',
+          'current match': '当前匹配', 'on line': '所在行', 'replaced match on line $': '已替换第 $ 行匹配项',
+          'replaced $ matches': '已替换 $ 处匹配项', 'Selection deleted': '已删除选区',
+          'Control character': '控制字符', 'Diagnostics': '诊断信息', 'No diagnostics': '无诊断信息',
+          'Fold line': '折叠代码行', 'Unfold line': '展开代码行', 'to': '至', 'folded code': '已折叠代码',
+          'unfold': '展开代码', 'Folded lines': '已折叠行', 'Unfolded lines': '已展开行',
+        }),
         autocompletion({ override: [particleCompletions] }),
         applyRuleKeymap(() => callbacks.current.onApply()),
         EditorView.updateListener.of(update => {
           if (update.docChanged && !syncing.current) callbacks.current.onChange(update.state.doc.toString());
         }),
-        EditorView.contentAttributes.of({ 'aria-label': 'Particle rule source', spellcheck: 'false' }),
+        EditorView.contentAttributes.of({ 'aria-label': '粒子规则源代码', spellcheck: 'false' }),
         EditorView.theme({ '&': { height: '100%', fontSize: '12px' },
           '.cm-scroller': { overflow: 'auto', fontFamily: 'JetBrains Mono, Consolas, monospace' } }),
       ],

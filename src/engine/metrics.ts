@@ -36,7 +36,7 @@ const speedRamp = [0x1e40af, 0x22d3ee, 0xfbbf24, 0xffffff];
 const densityRamp = [0x4338ca, 0x14b8a6, 0xa3e635, 0xfacc15];
 function channel(color: number, shift: number): number { return ((color >>> shift) & 255) / 255; }
 export function encodeInstanceColors(store: ParticleStore, colorMode: ColorMode, outColors: Float32Array): void {
-  if (outColors.length < store.count * 3) throw new RangeError('Color buffer is smaller than particle count');
+  if (outColors.length < store.count * 3) throw new RangeError('颜色缓冲容量小于粒子数量');
   for (let id = 0; id < store.count; id++) {
     let a: number, b: number, blend = 0;
     if (colorMode === 'group') a = b = groups[store.group[id] & 3];

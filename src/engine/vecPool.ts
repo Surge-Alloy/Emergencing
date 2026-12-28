@@ -51,7 +51,7 @@ export class VecPool {
 
   constructor(capacity = 512) {
     if (!Number.isInteger(capacity) || capacity < 1) {
-      throw new RangeError('VecPool capacity must be a positive integer');
+      throw new RangeError('临时向量池容量须为正整数');
     }
     this.grow(capacity);
   }

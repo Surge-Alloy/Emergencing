@@ -3,6 +3,8 @@ import { act, createElement, StrictMode } from 'react';
 import { createRequire } from 'node:module';
 import { createRoot } from 'react-dom/client';
 import * as THREE from 'three';
+import { TopBar } from '../src/components/TopBar';
+import { SimulationWorld } from '../src/engine/world';
 import { ViewportCanvas } from '../src/components/ViewportCanvas';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CompletionContext } from '@codemirror/autocomplete';
@@ -16,7 +18,7 @@ import { applyRuleKeymap, PARTICLE_COMPLETIONS, particleCompletions, syncEditorV
 import { API_EXAMPLES, GROUP_COLORS, NEW_RULE_CODE } from '../src/components/RuleWorkbench';
 import { SampleHistory, MetricsPanel } from '../src/components/MetricsPanel';
 import { RuleWorkbench } from '../src/components/RuleWorkbench';
-import { defaultWorkspace, parseWorkspace, randomSubset, readWorkspace, WORKSPACE_KEY } from '../src/workspace';
+import { defaultWorkspace, parseWorkspace, randomSubset, readWorkspace, sanitizeRuleName, WORKSPACE_KEY } from '../src/workspace';
 import { JsRuleCompiler } from '../src/rules/jsCompiler';
 import { PRESETS } from '../src/presets/presets';
 import { ParticleStore } from '../src/engine/particleStore';
@@ -40,7 +42,7 @@ function faultTestDom() {
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('editor API and shortcuts', () => {
-  it('offers every documented particle API completion, with ASCII copy', () => {
+  it('keeps completion tokens ASCII and localizes all API descriptions', () => {
     const expected = {
       p: 'x y z vx vy vz pos vel speed mass group selected id addForce addForceVec addAccel addAccelVec addVel steerToward steerVelocity repelFrom damp getMem setMem',
       ctx: 'nearest within vec rand dt time tick dim count bounds G0 G1 G2 G3 ALL',
@@ -53,10 +55,14 @@ describe('editor API and shortcuts', () => {
     expect(labels).toContain('param');
     expect(new Set(labels).size).toBe(labels.length);
     for (const completion of PARTICLE_COMPLETIONS) {
-      for (const text of [completion.label, completion.detail ?? '', String(completion.info ?? '')]) {
+      for (const text of [completion.label, typeof completion.apply === 'string' ? completion.apply : '']) {
         expect(text).toMatch(/^[\x00-\x7F]*$/);
         expect(text).not.toMatch(/\.\s*$/);
       }
+    }
+    for (const completion of PARTICLE_COMPLETIONS) {
+      expect(completion.detail).toMatch(/[\u4e00-\u9fff]/u);
+      expect(completion.detail).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/u);
     }
     expect(PARTICLE_COMPLETIONS.find(item => item.label === 'param')!.apply).toBe("param('gain', 1.0, 0, 10, 0.1)");
   });
@@ -129,6 +135,55 @@ describe('workspace restoration', () => {
     workspace.rules = [];
     expect(parseWorkspace(JSON.stringify(workspace))).toEqual(workspace);
   });
+  it.each(['中文规则 [G0] / JS', '自定义 + buoyancy_2', 'Unicode Ω 规则', 'a'.repeat(100), ''])
+    ('round trips printable localized rule names: %s', name => {
+      const workspace = defaultWorkspace();
+      workspace.rules[0].name = name;
+      expect(parseWorkspace(JSON.stringify(workspace))?.rules[0].name).toBe(name);
+    });
+
+  it.each(['\u0000', '\n', '\r', '\t', '\u001f', '\u007f', '\u00B7', '\u2022', '\u2219', '\u30FB', '\u2027', '\u3002'])
+    ('rejects disallowed saved name characters and strips them on input: %j', bad => {
+      const workspace = defaultWorkspace();
+      workspace.rules[0].name = `中文${bad}Rule`;
+      expect(parseWorkspace(JSON.stringify(workspace))).toBeNull();
+      expect(sanitizeRuleName(workspace.rules[0].name)).toBe('中文Rule');
+    });
+
+  it.each(['规则.', '规则...  ', '规则. .  ', '规则.\n', 'a'.repeat(101)])('rejects invalid name suffixes and length: %j', name => {
+    const workspace = defaultWorkspace();
+    workspace.rules[0].name = name;
+    expect(parseWorkspace(JSON.stringify(workspace))).toBeNull();
+    expect(parseWorkspace(JSON.stringify({ ...workspace, rules: [{ ...workspace.rules[0], name: sanitizeRuleName(name) }] }))).not.toBeNull();
+  });
+
+  it('preserves printable Chinese and ASCII punctuation except trailing sentence periods', () => {
+    expect(sanitizeRuleName('中文 rule_1 [G0] + gain / 0.5')).toBe('中文 rule_1 [G0] + gain / 0.5');
+    expect(sanitizeRuleName('a'.repeat(99) + '.extra')).toBe('a'.repeat(99));
+    for (const char of Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i))) {
+      expect(sanitizeRuleName(`中${char}文`)).toBe(`中${char}文`);
+    }
+  });
+
+  it('rejects non-ASCII rule IDs, source and parameter keys independently of localized names', () => {
+    for (const field of ['id', 'code', 'paramValues'] as const) {
+      const workspace = defaultWorkspace();
+      if (field === 'paramValues') workspace.rules[0].paramValues = { '中文': 1 };
+      else workspace.rules[0][field] = '中文';
+      expect(parseWorkspace(JSON.stringify(workspace))).toBeNull();
+    }
+  });
+
+  it('ignores English v1 caches and starts from Chinese v2 defaults', () => {
+    const old = defaultWorkspace(); old.rules[0].name = 'Legacy English Rule'; old.config.seed = 999;
+    const getItem = vi.fn((key: string) => key === 'emergencing.workspace.v1' ? JSON.stringify(old) : null);
+    vi.stubGlobal('localStorage', { getItem });
+    expect(WORKSPACE_KEY).toBe('emergencing.workspace.v2');
+    expect(readWorkspace()).toEqual(defaultWorkspace());
+    expect(readWorkspace().rules[0].name).toMatch(/[\u4e00-\u9fff]/u);
+    expect(getItem).not.toHaveBeenCalledWith('emergencing.workspace.v1');
+  });
+
   it('clones defaults without structuredClone or mutating presets', () => {
     vi.stubGlobal('structuredClone', undefined);
     const workspace = defaultWorkspace();
@@ -155,12 +210,12 @@ describe('workspace restoration', () => {
     ];
     for (const corrupt of corruptions) { const value = defaultWorkspace(); corrupt(value); expect(parseWorkspace(JSON.stringify(value))).toBeNull(); }
   });
-  it('rejects enum lookalikes, out-of-range IDs and non-ASCII or sentence-style names', () => {
+  it('rejects enum lookalikes, out-of-range IDs and sentence-style names', () => {
     for (const [path, bad] of [
       [['config', 'boundary'], ['wrap']], [['config', 'colorMode'], ['group']],
       [['rules', 0, 'language'], ['js']], [['rules', 0, 'scope', 'mode'], ['all']],
       [['rules', 0, 'scope', 'rangeEnd'], 1800], [['rules', 0, 'scope', 'rangeStart'], 1],
-      [['rules', 0, 'name'], '\u4e2d'], [['rules', 0, 'name'], 'Sentence.'],
+      [['rules', 0, 'name'], 'Sentence.'],
     ] as const) {
       const value = defaultWorkspace();
       let target = value as unknown as Record<string | number, unknown>;
@@ -215,16 +270,73 @@ describe('server-renderable UI shell', () => {
   it('renders the actual app with default controls and no forbidden visible copy', () => {
     vi.stubGlobal('localStorage', { getItem: () => null });
     const html = renderToStaticMarkup(createElement(App));
-    for (const label of ['[EMERGENCING]', '[PAUSE]', '[2D]', '[3D]', '[RULE STACK]', '[API REF]', '[SELECT RANDOM 15%]', '[RESET DEFAULT]', 'POLARIZATION', 'MAX SPEED']) expect(html).toContain(label);
+    for (const label of ['[涌现分析器]', '[暂停]', '[2D]', '[3D]', '[规则栈]', '[接口速查]', '[随机抽选 15%]', '[恢复默认]', '速度对齐序参量', '最大速率']) expect(html).toContain(label);
     expect(html).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]/u);
     expect(html).toContain('nearest8-cohesion');
   });
+  it.each([true, false])('renders localized playback, boundary, color and telemetry controls: playing=%s', playing => {
+    const world = new SimulationWorld({ count: 4 });
+    world.setSelection([1, 3]); world.step(7);
+    const html = renderToStaticMarkup(createElement(TopBar, {
+      config: world.getConfig(), playing, snapshot: world.buildSnapshot(59.6), presetId: PRESETS[0].id,
+      onConfig: vi.fn(), onTogglePlaying: vi.fn(), onStep: vi.fn(), onReset: vi.fn(), onPreset: vi.fn(), onResetDefault: vi.fn(),
+    }));
+    for (const text of ['[涌现分析器]', 'EMERGENCING // 2D / 3D 粒子规则实验台',
+      'aria-label="空间维度"', 'aria-label="仿真控制"', 'aria-label="粒子数量"', 'aria-label="边界模式"',
+      'aria-label="着色模式"', 'aria-label="预设方案"', '[单步]', '[重置]', '[环面穿越]', '[弹性边界]',
+      '[按分组]', '[按速率]', '[按密度]', '[恢复默认]', '步数 7 | 粒子 4 | 60 FPS | 已选 2', playing ? '[暂停]' : '[运行]']) {
+      expect(html).toContain(text);
+    }
+  });
+
+  it.each([2, 3] as const)('renders the localized %sD Y-up viewport hints', dim => {
+    const html = renderToStaticMarkup(createElement(ViewportCanvas, {
+      dim, snapshot: null, bounds: defaultWorkspace().config.bounds, onBoxSelect: vi.fn(),
+    }));
+    expect(html).toContain('[重置视角]');
+    expect(html).toContain('aria-label="粒子仿真视口"');
+    expect(html).toContain(dim === 2 ? '[2D 正交视图] 左键拖拽平移 | 滚轮缩放 | Shift+拖拽框选粒子'
+      : '[3D 轨道视图] 左键旋转 | 右键平移 | 滚轮缩放 | Shift+拖拽框选粒子');
+  });
+
+  it('opens the Chinese API drawer without translating its ASCII source or identifiers', async () => {
+    const { window, container } = faultTestDom();
+    const root = createRoot(container);
+    const add = vi.fn(), random = vi.fn(), clear = vi.fn();
+    try {
+      await act(() => root.render(createElement(StrictMode, null, createElement(RuleWorkbench, {
+        rules: [], count: 0, selectedCount: 0, diagnostics: {}, paramSpecs: {},
+        onChangeRule: vi.fn(), onAddRule: add, onDeleteRule: vi.fn(), onUpdateParams: vi.fn(),
+        onRandomSelection: random, onClearSelection: clear,
+      }))));
+      const drawerButton = container.querySelector<HTMLButtonElement>('[aria-controls="api-reference"]')!;
+      expect(drawerButton.textContent).toBe('[接口速查]');
+      expect(drawerButton.getAttribute('aria-expanded')).toBe('false');
+      await act(() => drawerButton.click());
+      const drawer = container.querySelector('#api-reference')!;
+      expect(drawerButton.getAttribute('aria-expanded')).toBe('true');
+      expect(drawer.querySelector('h3')!.textContent).toBe('[JS 规则接口] 只读快照输入 / 同步累加输出 | 代码保持纯英文免切输入法');
+      expect(drawer.querySelector('pre')!.textContent).toBe(API_EXAMPLES);
+      expect(drawer.querySelector('pre')!.textContent).toMatch(/^[\x00-\x7F]+$/);
+      expect(drawer.textContent).toContain('统一 Y 轴向上 / 2D 自动锁定 Z = 0 / 分组掩码 G0=1 G1=2 G2=4 G3=8');
+      expect([...drawer.querySelectorAll('dt')].map(node => node.textContent)).toEqual(PARTICLE_COMPLETIONS.map(item => item.label));
+      for (const node of drawer.querySelectorAll('dd')) expect(node.textContent).toMatch(/[\u4e00-\u9fff]/u);
+      for (const [label, callback] of [['[+ 新增规则]', add], ['[随机抽选 15%]', random], ['[清空选择]', clear]] as const) {
+        const button = [...container.querySelectorAll('button')].find(node => node.textContent === label)!;
+        await act(() => button.click());
+        expect(callback).toHaveBeenCalledOnce();
+      }
+      await act(() => drawerButton.click());
+      expect(container.querySelector('#api-reference')).toBeNull();
+    } finally { await act(() => root.unmount()); window.close(); }
+  });
+
   it('renders an empty stack and worker diagnostics without losing selection helpers', () => {
     const html = renderToStaticMarkup(createElement(RuleWorkbench, { rules: [], count: 0, selectedCount: 0,
-      diagnostics: { $worker: '[TIMEOUT] WORKER RESET / RULE DISABLED' }, paramSpecs: {}, onChangeRule: vi.fn(),
+      diagnostics: { $worker: '[TIMEOUT] 规则执行超时 / 已自动重启工作线程并停用该规则' }, paramSpecs: {}, onChangeRule: vi.fn(),
       onAddRule: vi.fn(), onDeleteRule: vi.fn(), onUpdateParams: vi.fn(), onRandomSelection: vi.fn(), onClearSelection: vi.fn() }));
-    expect(html).toContain('[NO RULES]'); expect(html).toContain('role="alert"');
-    expect(html).toContain('[TIMEOUT]'); expect(html).toContain('SELECTED SUBSET: 0');
+    expect(html).toContain('[暂无规则]'); expect(html).toContain('role="alert"');
+    expect(html).toContain('[TIMEOUT]'); expect(html).toContain('当前已选子集: 0');
   });
   it.each(['all', 'groups', 'selected', 'range'] as const)('renders %s scope controls from the real rule model', mode => {
     const rule = defaultWorkspace().rules[0];
@@ -232,28 +344,28 @@ describe('server-renderable UI shell', () => {
     const html = renderToStaticMarkup(createElement(RuleWorkbench, { rules: [rule], count: 1800, selectedCount: 270,
       diagnostics: {}, paramSpecs: {}, onChangeRule: vi.fn(), onAddRule: vi.fn(), onDeleteRule: vi.fn(),
       onUpdateParams: vi.fn(), onRandomSelection: vi.fn(), onClearSelection: vi.fn() }));
-    expect(html).toContain('SELECTED SUBSET: 270');
-    expect(html).toContain('aria-pressed="true">[' + mode.toUpperCase() + ']');
+    expect(html).toContain('当前已选子集: 270');
+    expect(html).toContain('aria-pressed="true">' + ({ all: '[全部粒子]', groups: '[指定分组]', selected: '[框选子集]', range: '[ID 区间]' }[mode]));
     if (mode === 'groups') for (let group = 0; group < 4; group++) { expect(html).toContain('[G' + group + ']'); expect(html).toContain(GROUP_COLORS[group]); }
-    if (mode === 'selected') expect(html).toContain('SHIFT+DRAG VIEWPORT');
-    if (mode === 'range') { expect(html).toContain('START ID'); expect(html).toContain('END ID'); expect(html).toContain('max="1799"'); }
+    if (mode === 'selected') expect(html).toContain('按住 Shift 在视口拖拽框选');
+    if (mode === 'range') { expect(html).toContain('起始 ID'); expect(html).toContain('结束 ID'); expect(html).toContain('max="1799"'); }
   });
 
   it('renders live parameter bounds, override values, defaults and compiler diagnostics', () => {
     const rule = defaultWorkspace().rules[0]; rule.language = 'dsl'; rule.paramValues.gain = 2.5;
     const html = renderToStaticMarkup(createElement(RuleWorkbench, { rules: [rule], count: 1800, selectedCount: 0,
-      diagnostics: { [rule.id]: '[DSL] COMPILER RESERVED FOR PHASE 2 / SWITCH TO [JS]' },
+      diagnostics: { [rule.id]: '[DSL] 第二阶段接入专属规则语言 / 当前请切换至 [JS 规则]' },
       paramSpecs: { [rule.id]: [{ key: 'gain', defaultValue: 1, min: 0, max: 10, step: 0.1 }] },
       onChangeRule: vi.fn(), onAddRule: vi.fn(), onDeleteRule: vi.fn(), onUpdateParams: vi.fn(), onRandomSelection: vi.fn(), onClearSelection: vi.fn() }));
-    for (const text of ['[gain]', '2.5', '[DEFAULT]', 'min="0"', 'max="10"', 'step="0.1"', 'role="alert"', '[DSL] COMPILER RESERVED']) expect(html).toContain(text);
+    for (const text of ['[gain]', '2.5', '[默认]', 'min="0"', 'max="10"', 'step="0.1"', 'role="alert"', '[DSL] 第二阶段接入专属规则语言']) expect(html).toContain(text);
     expect(rule.code).toBe(PRESETS[0].rules[0].code);
   });
 
   it('renders all four accessible sparkline canvases and bounded world sliders', () => {
     const html = renderToStaticMarkup(createElement(MetricsPanel, { config: defaultWorkspace().config, snapshot: null, onConfig: vi.fn() }));
     expect(html.match(/<canvas /g)).toHaveLength(4);
-    expect(html).toContain('last 240 simulation samples'); expect(html).toContain('max="2.5"');
-    expect(html).toContain('min="20"'); expect(html).toContain('max="400"'); expect(html).toContain('[RESEED]');
+    expect(html).toContain('最近 240 步采样曲线'); expect(html).toContain('max="2.5"');
+    expect(html).toContain('min="20"'); expect(html).toContain('max="400"'); expect(html).toContain('[换种重排]');
   });
 });
 
@@ -268,7 +380,7 @@ describe('visible runtime fault recovery', () => {
     expect(sanitizeFaultText(42)).toBe('42');
     expect(sanitizeFaultText(null)).toBe('null');
     expect(sanitizeFaultText(undefined)).toBe('undefined');
-    expect(sanitizeFaultText({ toString() { throw new Error('No conversion'); } })).toBe('UNKNOWN RUNTIME EXCEPTION');
+    expect(sanitizeFaultText({ toString() { throw new Error('No conversion'); } })).toBe('未知运行异常');
   });
 
   it('catches a throwing child in StrictMode, shows a sanitized bounded stack and retries', async () => {
@@ -286,10 +398,10 @@ describe('visible runtime fault recovery', () => {
     }
     try {
       await act(() => root.render(createElement(StrictMode, null,
-        createElement(ErrorBoundary, { label: 'VIEWPORT', children: createElement(ThrowingChild) }))));
+        createElement(ErrorBoundary, { label: '视口', children: createElement(ThrowingChild) }))));
       const panel = container.querySelector('section[role="alert"]')!;
-      expect(panel.getAttribute('aria-label')).toBe('Runtime fault VIEWPORT');
-      expect(panel.textContent).toContain('[RUNTIME FAULT // VIEWPORT]');
+      expect(panel.getAttribute('aria-label')).toBe('运行异常 视口');
+      expect(panel.textContent).toContain('[运行异常 // 视口]');
       expect(panel.textContent).toContain('Type/Error: Shader/failed');
       const stack = panel.querySelector('pre')!.textContent!;
       expect(stack.split('\n')).toHaveLength(12);
@@ -307,19 +419,19 @@ describe('visible runtime fault recovery', () => {
   });
 
   it('normalizes non-Error throws and supplies a summary for an empty error message', () => {
-    const boundary = new ErrorBoundary({ label: 'EDITOR', children: null });
+    const boundary = new ErrorBoundary({ label: '编辑器', children: null });
     boundary.state = ErrorBoundary.getDerivedStateFromError('Editor\u2027failed...');
     let html = renderToStaticMarkup(boundary.render());
-    expect(html).toContain('[RUNTIME FAULT // EDITOR]');
+    expect(html).toContain('[运行异常 // 编辑器]');
     expect(html).toContain('Editor/failed');
     const error = new Error(''); error.stack = undefined;
     boundary.state = ErrorBoundary.getDerivedStateFromError(error);
     html = renderToStaticMarkup(boundary.render());
-    expect(html).toContain('UNKNOWN RUNTIME EXCEPTION');
+    expect(html).toContain('未知运行异常');
     expect(html).not.toContain('<pre>');
     error.name = 'TypeError...'; error.message = '\u3002...';
     html = renderToStaticMarkup(boundary.render());
-    expect(html).toContain('TypeError: UNKNOWN RUNTIME EXCEPTION');
+    expect(html).toContain('TypeError: 未知运行异常');
   });
 
   it.each(['error', 'unhandledrejection'] as const)('shows uncaught %s and stack text without replacing a mounted UI', type => {
@@ -337,7 +449,7 @@ describe('visible runtime fault recovery', () => {
         dispatch();
         const panel = container.querySelector('pre[role="alert"]')!;
         expect(panel.className).toBe('runtime-fault');
-        expect(panel.textContent).toContain('[RUNTIME FAULT // WINDOW]');
+        expect(panel.textContent).toContain('[运行异常 // 全局窗口]');
         expect(panel.textContent).toContain('Context/lost');
         expect(panel.textContent).toContain('at draw/frame');
         expect(panel.textContent).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/mu);
@@ -388,7 +500,7 @@ describe('headless StrictMode canvas lifecycle', () => {
       await act(() => root.render(createElement(StrictMode, null, createElement(MetricsPanel,
         { config: defaultWorkspace().config, snapshot: null, onConfig: vi.fn() }))));
       expect(container.querySelectorAll('canvas')).toHaveLength(4);
-      expect(container.textContent).toContain('POLARIZATION');
+      expect(container.textContent).toContain('速度对齐序参量');
     } finally { await act(() => root.unmount()); window.close(); }
   });
 
@@ -456,7 +568,7 @@ describe('headless StrictMode canvas lifecycle', () => {
       expect(pending.size).toBe(1);
       const [id, frame] = [...pending][0];
       await act(() => { pending.delete(id); frame(0); });
-      expect(container.textContent).toContain('[WEBGL FAULT] RENDERING HALTED');
+      expect(container.textContent).toContain('[WebGL 渲染异常] 画面更新已中止');
       expect(pending.size).toBe(0);
       expect(renderers[1].render).toHaveBeenCalledOnce();
     } finally { await act(() => root.unmount()); window.close(); }
@@ -472,7 +584,7 @@ describe('headless StrictMode canvas lifecycle', () => {
     try {
       await act(() => root.render(createElement(StrictMode, null, createElement(ViewportCanvas,
         { snapshot: null, dim: 2, bounds: defaultWorkspace().config.bounds, onBoxSelect: vi.fn() }))));
-      expect(container.querySelector('[role="status"]')!.textContent).toBe('[WEBGL UNAVAILABLE] CHECK BROWSER GRAPHICS SUPPORT');
+      expect(container.querySelector('[role="status"]')!.textContent).toBe('[WebGL 不可用] 请检查浏览器硬件加速设置');
     } finally { await act(() => root.unmount()); window.close(); }
   });
 });
