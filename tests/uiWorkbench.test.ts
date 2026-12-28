@@ -354,10 +354,10 @@ describe('server-renderable UI shell', () => {
   it('renders live parameter bounds, override values, defaults and compiler diagnostics', () => {
     const rule = defaultWorkspace().rules[0]; rule.language = 'dsl'; rule.paramValues.gain = 2.5;
     const html = renderToStaticMarkup(createElement(RuleWorkbench, { rules: [rule], count: 1800, selectedCount: 0,
-      diagnostics: { [rule.id]: '[DSL] 第二阶段接入专属规则语言 / 当前请切换至 [JS 规则]' },
+      diagnostics: { [rule.id]: '[DSL 类型错误] 第 2 行: 需要 vec3 / 实际为 num' },
       paramSpecs: { [rule.id]: [{ key: 'gain', defaultValue: 1, min: 0, max: 10, step: 0.1 }] },
       onChangeRule: vi.fn(), onAddRule: vi.fn(), onDeleteRule: vi.fn(), onUpdateParams: vi.fn(), onRandomSelection: vi.fn(), onClearSelection: vi.fn() }));
-    for (const text of ['[gain]', '2.5', '[默认]', 'min="0"', 'max="10"', 'step="0.1"', 'role="alert"', '[DSL] 第二阶段接入专属规则语言']) expect(html).toContain(text);
+    for (const text of ['[gain]', '2.5', '[默认]', 'min="0"', 'max="10"', 'step="0.1"', 'role="alert"', '[DSL 类型错误] 第 2 行', '[DSL 规则]']) expect(html).toContain(text);
     expect(rule.code).toBe(PRESETS[0].rules[0].code);
   });
 

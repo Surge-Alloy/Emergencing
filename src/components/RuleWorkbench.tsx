@@ -82,7 +82,7 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
         {rule.kind === 'color' ? '[颜色规则]' : '[运动规则]'}</button>
       <div className="button-group" aria-label="规则语言">
         <button aria-pressed={rule.language === 'js'} onClick={() => onChangeRule(rule.id, { language: 'js' })}>[JS 规则]</button>
-        <button aria-pressed={rule.language === 'dsl'} onClick={() => onChangeRule(rule.id, { language: 'dsl' })}>[DSL 二期预留]</button>
+        <button aria-pressed={rule.language === 'dsl'} onClick={() => onChangeRule(rule.id, { language: 'dsl' })}>[DSL 规则]</button>
       </div>
       <span className={draft !== rule.code ? 'badge dirty' : 'badge saved'}>{draft !== rule.code ? '[待应用修改]' : '[已生效]'}</span>
     </div>

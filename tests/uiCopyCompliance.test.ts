@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { NEW_RULE_CODE, API_EXAMPLES } from '../src/components/RuleWorkbench';
 import { PARTICLE_COMPLETIONS } from '../src/components/CodeEditor';
 import { JsRuleCompiler } from '../src/rules/jsCompiler';
+import { DslRuleCompiler } from '../src/rules/dslCompiler';
 import { PRESETS } from '../src/presets/presets';
 import { parseRuleGroupFile } from '../src/presets/ruleGroupFile';
 import { SimClient } from '../src/worker/simClient';
@@ -106,6 +107,17 @@ describe('UI copy compliance', () => {
     }
   });
 
+  it('documents executable ASCII-only DSL examples and the active language selector', () => {
+    const examples=[...readme.matchAll(/```dsl\r?\n([\s\S]*?)```/g)].map(match=>match[1]);
+    expect(examples.length).toBeGreaterThan(0);
+    for(const code of examples) {
+      expect(code).toMatch(/^[\x00-\x7F]+$/);
+      expect(new DslRuleCompiler().compile(code)).toMatchObject({ok:true});
+    }
+    expect(readme).toContain('[DSL 规则]');
+    expect(readme).not.toContain('DSL 预留插件');
+  });
+
   it.each([NEW_RULE_CODE, API_EXAMPLES])('keeps all starter and API templates 7-bit ASCII', code => {
     expect(code).toMatch(/^[\x00-\x7F]+$/);
     expect(new JsRuleCompiler().compile(code).ok).toBe(true);
@@ -168,12 +180,18 @@ describe('SimClient UI integration round trips', () => {
       client.setRules(rules.map(rule => ({ ...rule, language: 'dsl' })));
       client.stepOnce();
       expect(client.getState().snapshot!.diagnostics[rules[0].id])
-        .toBe('[DSL] 第二阶段接入专属规则语言 / 当前请切换至 [JS 规则]');
+        .toMatch(/\[DSL (语法|名称|类型)错误\] 第 \d+ 行/);
       expect(client.getState().rules[0].code).toBe(rules[0].code);
       client.setRules(rules);
       client.stepOnce();
       expect(client.getState().snapshot!.diagnostics).toEqual({});
       expect(client.getState().paramSpecs[rules[0].id].length).toBeGreaterThan(0);
+      client.setRules([{...rules[0],language:'dsl',code:'param gravity=-60 [-120 .. 0 : 1]\naccel.y+=gravity'}]);
+      client.stepOnce();
+      expect(client.getState().snapshot!.diagnostics).toEqual({});
+      expect(client.getState().paramSpecs[rules[0].id]).toEqual([
+        {key:'gravity',defaultValue:-60,min:-120,max:0,step:1},
+      ]);
       client.setRules([]);
       client.stepOnce();
       expect(client.getState().rules).toEqual([]);

@@ -94,9 +94,10 @@ describe('compiler diagnostics and preset smoke tests', () => {
     expect(compiler.compile('while(true){}').error).toBe('[BUDGET] 循环迭代次数超出上限');
     expect(compiler.compile('p.damp(0);\n// \u4e2d').error).toBe('[ASCII ONLY] 第 2 行包含非英文字符 / 规则代码与参数名请保持纯英文');
   });
-  it('reserves the DSL compiler', () => {
-    expect(createDefaultCompilerRegistry().compile('dsl', '')).toEqual({ ok: false, params: [],
-      error: '[DSL] 第二阶段接入专属规则语言 / 当前请切换至 [JS 规则]' });
+  it('registers the active DSL compiler', () => {
+    const registry = createDefaultCompilerRegistry();
+    expect(registry.compile('dsl', 'accel.y += -9.8')).toMatchObject({ ok: true, params: [] });
+    expect(registry.compile('dsl', 'let =')).toMatchObject({ ok: false, errorLine: 1 });
   });
   for (const dim of [2, 3] as const) {
     it.each(PRESETS)(`runs $id for 20 finite steps in ${dim}D`, preset => {

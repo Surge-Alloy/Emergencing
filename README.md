@@ -313,7 +313,7 @@ p.setScale(0.6 + t);
 - `[PARAM]` 提示参数键、上下界或步长无效
 - `[BUDGET]` 提示循环迭代超过限制，`[运行错误]` 表示执行异常
 - `[TIMEOUT]` 表示工作线程超时并触发重启，相关规则会被停用，修改后再启用
-- `[DSL]` 表示第二阶段规则语言尚未接入，当前使用 `[JS 规则]`
+- `[DSL 语法错误]` / `[DSL 类型错误]` / `[DSL 名称错误]` 指示 DSL 错误类别和源代码行号
 - JavaScript 规则有便捷隔离和循环预算，但不是针对恶意代码的安全边界，仅运行可信规则
 - Web Worker 不可用时使用主线程回退，不应运行不可信或无法终止的规则
 
@@ -374,12 +374,31 @@ README.md
 - `worker/` 负责消息协议、后台演化、超时恢复与主线程回退
 - `tests/` 覆盖规则编译、坐标契约、空间查询、工作线程恢复、界面行为与中文排版合规
 
-## 第二阶段 / EmergenceDSL 接入
+## 第二阶段 / EmergenceDSL 编译器
 
 `RuleCompilerPlugin` 通过 `language: 'js' | 'dsl'` 区分编译器，`compile(source)` 返回可执行规则、`RuleParamSpec[]` 与诊断，运行函数统一使用 `p` / `ctx` / `param`
 
-当前 `RuleCompilerRegistry` 注册完整的 `JsRuleCompiler` 与 DSL 预留插件，界面保留 `[DSL 二期预留]`
+当前 `RuleCompilerRegistry` 同时注册 `JsRuleCompiler` 与 `DslRuleCompiler`，通过 `[JS 规则]` / `[DSL 规则]` 选择语言，切换语言不会自动翻译现有代码
 
-后续实现声明 `language: 'dsl'` 的编译插件并调用注册表的 `register()` 覆盖预留项，即可复用仿真引擎、作用范围、参数热调、界面状态与工作线程协议，无需改写积分逻辑
+DSL 先检查 7-bit ASCII，再进行词法分析和静态类型检查，向量表达式展开为标量局部变量，不分配临时向量对象，编译结果的 `transpiledJs` 可用于检查生成的 JavaScript
+
+支持声明式参数、数值 / 向量 / 布尔运算、条件分支、有限区间循环、邻居遍历、同步粒子记忆和颜色输出，所有规则代码与参数名仍须使用 ASCII，诊断使用中文并包含 `errorLine`
+
+```dsl
+# Tunable attraction with synchronous neighbor reads
+param radius = 90 [20 .. 200]
+param gain = 1.2 [0 .. 5 : 0.05]
+let nb = within(radius, 48, ALL)
+if nb.count > 0 {
+  accel += (nb.mean_pos - pos) * gain
+  accel += nb.separation(20) * 10
+}
+```
+
+`mem[slot]` 读取当前规则通道的只读快照，写入在整条规则执行完毕后统一提交，下一条 JS 或 DSL 规则可读取新值，`kind: 'color'` 规则在暂停时也可输出 `color` 与 `scale`，但不能修改物理状态
+
+标量与向量除法在除数为零或非有限数时返回零，每次粒子调用共享 50000 次循环预算，编译时使用 2D / 3D 和单粒子 / 双粒子探测，运行时仍保留预算保护
+
+插件继续通过 `RuleCompilerPlugin` 与注册表的 `register()` 扩展，可复用仿真引擎、作用范围、参数热调、界面状态与工作线程协议，无需改写积分逻辑
 
 新增语言同样应保持 ASCII 源码约束，输出兼容的可执行函数与参数规格，并补充编译、错误定位、同步行为和 UI 测试

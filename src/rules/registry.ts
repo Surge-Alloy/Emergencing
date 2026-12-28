@@ -1,5 +1,6 @@
 import type { RuleLanguage } from '../engine/types';
 import { JsRuleCompiler } from './jsCompiler';
+import { DslRuleCompiler } from './dslCompiler';
 import type { RuleCompileResult, RuleCompilerPlugin } from './types';
 
 export class RuleCompilerRegistry {
@@ -10,8 +11,5 @@ export class RuleCompilerRegistry {
   }
 }
 export function createDefaultCompilerRegistry(): RuleCompilerRegistry {
-  return new RuleCompilerRegistry().register(new JsRuleCompiler()).register({
-    language: 'dsl',
-    compile: () => ({ ok: false, params: [], error: '[DSL] 第二阶段接入专属规则语言 / 当前请切换至 [JS 规则]' }),
-  });
+  return new RuleCompilerRegistry().register(new JsRuleCompiler()).register(new DslRuleCompiler());
 }

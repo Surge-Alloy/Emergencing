@@ -13,6 +13,7 @@ export interface RuleCompileResult {
   error?: string;
   errorLine?: number;
   execute?: ExecutableRuleFn;
+  transpiledJs?: string;
 }
 export interface RuleCompilerPlugin {
   readonly language: RuleLanguage;
@@ -100,13 +101,23 @@ export class ParticleCursor {
     this.addAccel(x * scale, y * scale, z * scale);
   }
   steerToward(target: Vec3Like, gain = 1, maxAccel = 80): void {
-    this.steer(target.x - this.x, target.y - this.y, target.z - this.z, gain, maxAccel);
+    this.steerTowardXYZ(target.x, target.y, target.z, gain, maxAccel);
   }
   steerVelocity(desiredVel: Vec3Like, gain = 1, maxAccel = 80): void {
-    this.steer(desiredVel.x - this.vx, desiredVel.y - this.vy, desiredVel.z - this.vz, gain, maxAccel);
+    this.steerVelocityXYZ(desiredVel.x, desiredVel.y, desiredVel.z, gain, maxAccel);
   }
   repelFrom(target: Vec3Like, strength = 50, minDist = 2): void {
-    const x = this.x - target.x, y = this.y - target.y, z = this.dimension === 3 ? this.z - target.z : 0;
+    this.repelFromXYZ(target.x, target.y, target.z, strength, minDist);
+  }
+  /** @internal Scalar DSL entry points avoid temporary vectors */
+  steerTowardXYZ(x: number, y: number, z: number, gain = 1, maxAccel = 80): void {
+    this.steer(x - this.x, y - this.y, z - this.z, gain, maxAccel);
+  }
+  steerVelocityXYZ(x: number, y: number, z: number, gain = 1, maxAccel = 80): void {
+    this.steer(x - this.vx, y - this.vy, z - this.vz, gain, maxAccel);
+  }
+  repelFromXYZ(tx: number, ty: number, tz: number, strength = 50, minDist = 2): void {
+    const x = this.x - tx, y = this.y - ty, z = this.dimension === 3 ? this.z - tz : 0;
     const length = Math.hypot(x, y, z);
     if (length === 0 || !Number.isFinite(length) || !Number.isFinite(minDist)) return;
     const scale = strength / Math.max(length * length, minDist * minDist) / length;
@@ -197,6 +208,13 @@ export class RuleContext {
       this.centroid[axis] /= s.count || 1; this.velocity[axis] /= s.count || 1;
       for (let g = 0; g < 8; g++) this.groupCentroids[g * 3 + axis] /= this.groupCounts[g] || 1;
     }
+  }
+  /** @internal Scalar access to the prepared snapshot reductions */
+  centerComponent(axis: number): number { return this.centroid[axis]; }
+  meanVelComponent(axis: number): number { return this.velocity[axis]; }
+  groupCenterComponent(groupId: number, axis: number): number {
+    if (!Number.isInteger(groupId) || groupId < 0 || groupId > 7 || !this.groupCounts[groupId]) return this.centroid[axis];
+    return this.groupCentroids[groupId * 3 + axis];
   }
   get center(): PooledVec3 { return this.pool.alloc(this.centroid[0], this.centroid[1], this.centroid[2]); }
   get meanVel(): PooledVec3 { return this.pool.alloc(this.velocity[0], this.velocity[1], this.velocity[2]); }
