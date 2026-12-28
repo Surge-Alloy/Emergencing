@@ -1,6 +1,13 @@
 export type Dimension = 2 | 3;
 export type BoundaryMode = 'wrap' | 'bounce';
-export type ColorMode = 'group' | 'speed' | 'density';
+export type ColorMode = 'group' | 'speed' | 'density' | 'rule';
+
+export type SpawnLayout = 'random' | 'grid' | 'dam';
+export type RuleKind = 'motion' | 'color';
+export interface GroupSpec { name: string; color: string; ratio: number }
+export const MAX_GROUPS = 8;
+export const GROUP_PALETTE = ['#38bdf8', '#f59e0b', '#10b981', '#fb7185', '#a78bfa', '#f472b6', '#34d399', '#facc15'] as const;
+export const DEFAULT_GROUPS: GroupSpec[] = [{ name: 'G0 主群', color: '#38bdf8', ratio: 100 }];
 
 export interface Vec3Like {
   x: number;
@@ -27,6 +34,9 @@ export interface WorldConfig {
   initialSpeed: number;
   cellSize: number;
   colorMode: ColorMode;
+  groups: GroupSpec[];
+  spawnLayout: SpawnLayout;
+  ticksPerSecond: number;
 }
 
 export type RuleLanguage = 'js' | 'dsl';
@@ -47,6 +57,7 @@ export interface RuleParamSpec {
 }
 
 export interface RuleSpec {
+  kind?: RuleKind;
   id: string;
   name: string;
   enabled: boolean;
@@ -71,6 +82,8 @@ export interface FrameSnapshot {
   selectedCount: number;
   positions: Float32Array;
   colors: Float32Array;
+  scales: Float32Array;
+  colorBounds: { min: number; max: number };
   metrics: EmergenceMetrics;
   diagnostics: Record<string, string>;
   fps: number;

@@ -79,6 +79,13 @@ export function MetricsPanel({ snapshot, config, onConfig }: {
       value={snapshot?.metrics[metric.key] ?? 0} tick={snapshot?.tick ?? 0} />)}</div>
     <section className="world-controls" aria-label="全局物理参数">
       <div className="section-label">[全局物理参数]</div>
+      <label htmlFor="world-layout">初始布局</label>
+      <select id="world-layout" value={config.spawnLayout} onChange={event => onConfig({ spawnLayout: event.target.value as WorldConfig['spawnLayout'] })}>
+        <option value="random">[随机分布]</option><option value="grid">[整齐网格]</option><option value="dam">[左侧水柱]</option>
+      </select>
+      <label htmlFor="world-frequency">演化步频 <output>{formatValue(config.ticksPerSecond)} Hz</output></label>
+      <input id="world-frequency" type="range" min={1} max={60} step={1} value={Math.min(60, config.ticksPerSecond)}
+        onChange={event => onConfig({ ticksPerSecond: Number(event.target.value) })} />
       <label htmlFor="world-damping">速度阻尼 <output>{formatValue(config.damping)}</output></label>
       <input id="world-damping" type="range" min={0} max={2.5} step={0.01} value={config.damping}
         onChange={event => onConfig({ damping: Number(event.target.value) })} />

@@ -32,7 +32,7 @@ const TIMEOUT_DIAGNOSTIC = '[TIMEOUT] 规则执行超时 / 已自动重启工作
 const copyRules = (rules: RuleSpec[]): RuleSpec[] => rules.map(r => ({ ...r, scope: { ...r.scope }, paramValues: { ...r.paramValues } }));
 
 function sameRule(a: RuleSpec | undefined, b: RuleSpec): boolean {
-  return !!a && a.id === b.id && a.name === b.name && a.enabled === b.enabled && a.language === b.language && a.code === b.code &&
+  return !!a && a.id === b.id && a.name === b.name && a.enabled === b.enabled && a.language === b.language && (a.kind ?? 'motion') === (b.kind ?? 'motion') && a.code === b.code &&
     a.scope.mode === b.scope.mode && a.scope.groupsMask === b.scope.groupsMask &&
     a.scope.rangeStart === b.scope.rangeStart && a.scope.rangeEnd === b.scope.rangeEnd &&
     Object.keys(a.paramValues).length === Object.keys(b.paramValues).length &&
@@ -53,6 +53,7 @@ export class SimClient {
   private frameTimer: ReturnType<typeof setTimeout> | undefined;
   private lastMessageAt = 0;
   private pendingResponses = new Set<'snapshot' | 'rulesMeta'>();
+  private get watchdogTimeout(): number { return this.playing ? Math.max(TIMEOUT, this.intervalMs() * 2 + 200) : TIMEOUT; }
   private get awaitingResponse(): boolean { return this.pendingResponses.size > 0; }
   private ruleEditOrder: string[] = [];
   private recoveryDiagnostics: Record<string, string> = {};
@@ -61,7 +62,7 @@ export class SimClient {
   private lastFrame: number | undefined;
 
   constructor(config: Partial<WorldConfig> = {}) {
-    this.config = { ...DEFAULT_WORLD_CONFIG, ...config, bounds: { ...DEFAULT_WORLD_CONFIG.bounds, ...config.bounds } };
+    this.config = { ...DEFAULT_WORLD_CONFIG, ...config, bounds: { ...DEFAULT_WORLD_CONFIG.bounds, ...config.bounds }, groups: (config.groups ?? DEFAULT_WORLD_CONFIG.groups).map(g => ({ ...g })) };
     this.startBackend();
   }
   private transportRules(): RuleSpec[] {
@@ -106,7 +107,7 @@ export class SimClient {
     if (this.disposed) return;
     switch (message.type) {
       case 'snapshot':
-        this.config = { ...message.config, bounds: { ...message.config.bounds } };
+        this.config = { ...message.config, bounds: { ...message.config.bounds }, groups: message.config.groups.map(g => ({ ...g })) };
         this.paramSpecs = message.paramSpecs;
         this.lastSnapshot = { ...message.snapshot, diagnostics: { ...message.snapshot.diagnostics, ...this.recoveryDiagnostics } };
         break;
@@ -136,9 +137,9 @@ export class SimClient {
     if (!this.worker || this.disposed || (!this.playing && !this.awaitingResponse) || this.watchdog !== undefined) return;
     this.watchdog = setTimeout(() => {
       this.watchdog = undefined;
-      if (performance.now() - this.lastMessageAt >= TIMEOUT) this.recover(TIMEOUT_DIAGNOSTIC);
+      if (performance.now() - this.lastMessageAt >= this.watchdogTimeout) this.recover(TIMEOUT_DIAGNOSTIC);
       else this.scheduleWatchdog();
-    }, Math.max(1, TIMEOUT - (performance.now() - this.lastMessageAt)));
+    }, Math.max(1, this.watchdogTimeout - (performance.now() - this.lastMessageAt)));
   }
   private armWatchdog(expected: 'snapshot' | 'rulesMeta' = 'rulesMeta'): void {
     if (!this.worker) return;
@@ -177,7 +178,8 @@ export class SimClient {
     this.receive({ type: 'snapshot', snapshot: this.world.buildSnapshot(this.playing ? this.fps : 0),
       paramSpecs: this.world.getCompiledParamSpecs(), config: this.world.getConfig() });
   }
-  private scheduleLocalFrame(delay = 16): void {
+  private intervalMs(): number { return Math.max(8, Math.round(1000 / Math.max(1, this.config.ticksPerSecond))); }
+  private scheduleLocalFrame(delay = this.intervalMs()): void {
     if (!this.world || !this.playing || this.disposed || this.frameTimer !== undefined) return;
     this.frameTimer = setTimeout(() => {
       this.frameTimer = undefined;
@@ -188,7 +190,7 @@ export class SimClient {
       }
       this.lastFrame = start;
       this.world!.step(); this.emitLocalSnapshot();
-      this.scheduleLocalFrame(Math.max(0, 16 - (performance.now() - start)));
+      this.scheduleLocalFrame(Math.max(0, this.intervalMs() - (performance.now() - start)));
     }, delay);
   }
   private send(message: MainToWorkerMsg): void {
@@ -211,7 +213,13 @@ export class SimClient {
         this.scheduleLocalFrame(); break;
       case 'stepOnce': world.step(message.substeps ?? 1); break;
       case 'reset': world.reset(); break;
-      case 'setConfig': world.setConfig(message.config); break;
+      case 'setConfig':
+        world.setConfig(message.config);
+        if (message.config.ticksPerSecond !== undefined) {
+          if (this.frameTimer !== undefined) clearTimeout(this.frameTimer);
+          this.frameTimer = undefined; this.lastFrame = undefined; this.fps = 0; this.scheduleLocalFrame();
+        }
+        break;
       case 'setRules': world.setRules(message.rules); break;
       case 'updateRuleParams': world.updateRuleParams(message.ruleId, message.values); break;
       case 'setSelection': world.setSelection(message.ids, message.additive); break;
@@ -245,8 +253,10 @@ export class SimClient {
   setConfig(partial: Partial<WorldConfig>): void {
     if (this.disposed) return;
     if ((partial.count !== undefined && partial.count !== this.config.count) ||
-      (partial.seed !== undefined && partial.seed !== this.config.seed)) this.selection.clear();
-    this.config = { ...this.config, ...partial, bounds: { ...this.config.bounds, ...partial.bounds } };
+      (partial.seed !== undefined && partial.seed !== this.config.seed) ||
+      (partial.spawnLayout !== undefined && partial.spawnLayout !== this.config.spawnLayout) ||
+      (this.config.spawnLayout === 'grid' && (partial.dim !== undefined && partial.dim !== this.config.dim || !!partial.bounds))) this.selection.clear();
+    this.config = { ...this.config, ...partial, bounds: { ...this.config.bounds, ...partial.bounds }, groups: (partial.groups ?? this.config.groups).map(g => ({ ...g })) };
     this.send({ type: 'setConfig', config: partial });
   }
   setRules(rules: RuleSpec[]): void {
@@ -272,7 +282,8 @@ export class SimClient {
   }
   loadPreset(preset: PresetDefinition): void {
     if (this.disposed) return;
-    this.config = { ...this.config, ...preset.config, bounds: { ...this.config.bounds, ...preset.config.bounds } };
+    this.config = { ...this.config, ...preset.config, bounds: { ...this.config.bounds, ...preset.config.bounds }, groups: (preset.config.groups ?? DEFAULT_WORLD_CONFIG.groups).map(g => ({ ...g })),
+      spawnLayout: preset.config.spawnLayout ?? DEFAULT_WORLD_CONFIG.spawnLayout, ticksPerSecond: preset.config.ticksPerSecond ?? DEFAULT_WORLD_CONFIG.ticksPerSecond };
     this.rules = copyRules(preset.rules);
     this.ruleEditOrder = this.rules.map(rule => rule.id);
     this.recoveryDiagnostics = {};
@@ -294,7 +305,7 @@ export class SimClient {
   getState() {
     return { snapshot: this.lastSnapshot,
       paramSpecs: Object.fromEntries(Object.entries(this.paramSpecs).map(([id, specs]) => [id, specs.map(spec => ({ ...spec }))])),
-      config: { ...this.config, bounds: { ...this.config.bounds } }, playing: this.playing, rules: copyRules(this.rules) };
+      config: { ...this.config, bounds: { ...this.config.bounds }, groups: this.config.groups.map(g => ({ ...g })) }, playing: this.playing, rules: copyRules(this.rules) };
   }
   dispose(): void {
     if (this.disposed) return;

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { mulberry32, ParticleStore } from '../src/engine/particleStore';
 import { NeighborBuffer, SpatialHashGrid } from '../src/engine/spatialGrid';
-import type { BoundaryMode, Dimension, WorldBounds } from '../src/engine/types';
+import { GROUP_PALETTE, type BoundaryMode, type Dimension, type WorldBounds } from '../src/engine/types';
 import { VecPool } from '../src/engine/vecPool';
 
 const bounds: WorldBounds = { halfW: 300, halfH: 240, halfD: 200 };
+const groups = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `G${i} 测试组`, color: GROUP_PALETTE[i % 8], ratio: 1 }));
 const dimensions: Dimension[] = [2, 3];
 const boundaries: BoundaryMode[] = ['bounce', 'wrap'];
 
@@ -55,7 +56,7 @@ for (const dim of dimensions) {
 
       it('filters both query methods by group mask and returns exact within sets', () => {
         const store = new ParticleStore(400);
-        store.resetSeeded(400, 42, dim, bounds);
+        store.resetSeeded(400, 42, dim, bounds, 20, groups(4));
         const grid = new SpatialHashGrid(400);
         grid.build(store, 53, dim, boundary, bounds);
         const out = new NeighborBuffer(400);
@@ -241,8 +242,8 @@ describe('ParticleStore', () => {
     for (const dim of dimensions) {
       const a = new ParticleStore(80);
       const b = new ParticleStore(80);
-      a.resetSeeded(80, 123, dim, bounds, 12, 3);
-      b.resetSeeded(80, 123, dim, bounds, 12, 3);
+      a.resetSeeded(80, 123, dim, bounds, 12, groups(3));
+      b.resetSeeded(80, 123, dim, bounds, 12, groups(3));
       expect(a.posX).toEqual(b.posX);
       expect(a.posY).toEqual(b.posY);
       expect(a.posZ).toEqual(b.posZ);
@@ -259,7 +260,7 @@ describe('ParticleStore', () => {
       }
       a.mem.fill(9); a.nextMem.fill(9); a.selected.fill(1);
       a.accX.fill(5); a.localDensity.fill(8);
-      a.resetSeeded(40, 123, dim, bounds, 0, 1);
+      a.resetSeeded(40, 123, dim, bounds, 0, groups(1));
       expect(a.count).toBe(40);
       expect(a.mem.every(v => v === 0)).toBe(true);
       expect(a.nextMem.every(v => v === 0)).toBe(true);
@@ -328,7 +329,7 @@ describe('ParticleStore', () => {
     expect(() => store.resetSeeded(11, 1, 2, bounds)).toThrow(RangeError);
     expect(() => store.resetSeeded(-1, 1, 2, bounds)).toThrow(RangeError);
     expect(() => store.resetSeeded(1.5, 1, 2, bounds)).toThrow(RangeError);
-    expect(() => store.resetSeeded(10, 1, 2, bounds, 20, 5)).toThrow(RangeError);
+    expect(() => store.resetSeeded(10, 1, 2, bounds, 20, groups(9))).toThrow(RangeError);
     expect(() => store.resetSeeded(10, 1, 2, bounds, -1)).toThrow(RangeError);
   });
 });

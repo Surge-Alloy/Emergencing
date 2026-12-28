@@ -1,6 +1,7 @@
 import { ParticleStore } from './particleStore';
 import { SpatialHashGrid } from './spatialGrid';
-import type { FrameSnapshot, RuleParamSpec, RuleSpec, WorldConfig } from './types';
+import { DEFAULT_GROUPS, type FrameSnapshot, type RuleParamSpec, type RuleSpec, type WorldConfig } from './types';
+import { validGroups } from './groups';
 import { VecPool } from './vecPool';
 import { computeEmergenceMetrics, encodeInstanceColors } from './metrics';
 import { createDefaultCompilerRegistry, RuleCompilerRegistry } from '../rules/registry';
@@ -11,6 +12,7 @@ import { conciseDiagnostic, assertParam } from '../rules/jsCompiler';
 export const DEFAULT_WORLD_CONFIG: Readonly<WorldConfig> = Object.freeze({
   dim: 2, count: 1800, seed: 42, bounds: Object.freeze({ halfW: 320, halfH: 220, halfD: 220 }),
   boundary: 'wrap', dt: 1 / 60, damping: 0.04, maxSpeed: 180, initialSpeed: 28, cellSize: 45, colorMode: 'group',
+  groups: DEFAULT_GROUPS, spawnLayout: 'random', ticksPerSecond: 60,
 });
 interface ActiveRule {
   spec: RuleSpec;
@@ -26,6 +28,11 @@ export class SimulationWorld {
   readonly vecPool = new VecPool();
   readonly cursor = new ParticleCursor(this.store, this.vecPool);
   readonly ctx = new RuleContext(this.store, this.grid, this.vecPool);
+  private readonly motionR = new Float32Array(this.store.capacity);
+  private readonly motionG = new Float32Array(this.store.capacity);
+  private readonly motionB = new Float32Array(this.store.capacity);
+  private readonly motionColor = new Uint8Array(this.store.capacity);
+  private readonly motionScale = new Float32Array(this.store.capacity).fill(1);
   tick = 0;
   time = 0;
   private config: WorldConfig;
@@ -35,14 +42,14 @@ export class SimulationWorld {
   private paramSpecs: Record<string, RuleParamSpec[]> = {};
 
   constructor(partial: Partial<WorldConfig> = {}, private readonly registry: RuleCompilerRegistry = createDefaultCompilerRegistry()) {
-    this.config = { ...DEFAULT_WORLD_CONFIG, bounds: { ...DEFAULT_WORLD_CONFIG.bounds } };
+    this.config = { ...DEFAULT_WORLD_CONFIG, bounds: { ...DEFAULT_WORLD_CONFIG.bounds }, groups: DEFAULT_GROUPS.map(g => ({ ...g })) };
     this.setConfig(partial);
     this.reset();
   }
-  getConfig(): WorldConfig { return { ...this.config, bounds: { ...this.config.bounds } }; }
+  getConfig(): WorldConfig { return { ...this.config, bounds: { ...this.config.bounds }, groups: this.config.groups.map(g => ({ ...g })) }; }
   setConfig(partial: Partial<WorldConfig>): void {
     const old = this.config;
-    const next: WorldConfig = { ...old, ...partial, bounds: Object.freeze({ ...old.bounds, ...partial.bounds }) };
+    const next: WorldConfig = { ...old, ...partial, bounds: Object.freeze({ ...old.bounds, ...partial.bounds }), groups: (partial.groups ?? old.groups).map(g => ({ ...g })) };
     if (next.dim !== 2 && next.dim !== 3) throw new RangeError('空间维度必须为 2 或 3');
     if (!Number.isInteger(next.count) || next.count < 0 || next.count > this.store.capacity) throw new RangeError('粒子数量超出容量范围');
     if (!Number.isFinite(next.seed)) throw new RangeError('种子必须是有限数');
@@ -53,19 +60,26 @@ export class SimulationWorld {
       if (!Number.isFinite(value) || value < 0) throw new RangeError('深度 / 阻尼 / 速率须为非负有限数');
     }
     if (next.dim === 3 && next.bounds.halfD === 0) throw new RangeError('3D 深度须为正数');
-    if (!['wrap', 'bounce'].includes(next.boundary) || !['group', 'speed', 'density'].includes(next.colorMode)) throw new RangeError('边界模式或着色模式无效');
+    if (!['wrap', 'bounce'].includes(next.boundary) || !['group', 'speed', 'density', 'rule'].includes(next.colorMode)) throw new RangeError('边界模式或着色模式无效');
+    if (!validGroups(next.groups)) throw new RangeError('分组配置无效');
+    if (!['random', 'grid', 'dam'].includes(next.spawnLayout)) throw new RangeError('初始布局无效');
+    if (!Number.isFinite(next.ticksPerSecond) || next.ticksPerSecond < 1 || next.ticksPerSecond > 120) throw new RangeError('演化步频须为 1 到 120');
     this.config = next;
-    if (next.count !== old.count || next.seed !== old.seed) this.reset();
+    const rebuild = next.count !== old.count || next.seed !== old.seed || next.spawnLayout !== old.spawnLayout ||
+      (next.spawnLayout === 'grid' && (next.dim !== old.dim || !!partial.bounds));
+    if (rebuild) this.reset();
     else if (next.dim !== old.dim) {
       if (next.dim === 2) this.store.enforce2D();
       else this.store.unflattenZIfFlat(next.bounds.halfD, next.seed);
     }
+    if (!rebuild && partial.groups) this.store.assignGroups(next.groups, next.seed);
     // Normalize existing coordinates immediately when bounds or boundary change.
     if (partial.bounds || partial.boundary) this.constrain();
   }
   reset(): void {
     const c = this.config;
-    this.store.resetSeeded(c.count, c.seed, c.dim, c.bounds, c.initialSpeed);
+    this.store.resetSeeded(c.count, c.seed, c.dim, c.bounds, c.initialSpeed, c.groups, c.spawnLayout);
+    this.motionColor.fill(0); this.motionScale.fill(1);
     this.tick = 0; this.time = 0;
     // An explicit reset re-enables runtime-faulted rules for a fresh attempt.
     for (const rule of this.compiled) { rule.failed = false; delete this.diagnostics[rule.spec.id]; }
@@ -117,26 +131,18 @@ export class SimulationWorld {
     if (!Number.isInteger(substeps) || substeps < 0) throw new RangeError('子步数须为非负整数');
     const s = this.store, c = this.config;
     for (let step = 0; step < substeps; step++) {
-      s.nextMem.set(s.mem.subarray(0, s.count * 4));
+      s.hasCustomColor.fill(0, 0, s.count); s.scale.fill(1, 0, s.count);
       this.grid.build(s, c.cellSize, c.dim, c.boundary, c.bounds);
+      this.ctx.prepareGlobals(c.dim);
       s.clearAccumulators();
       for (const rule of this.compiled) {
-        if (!rule.spec.enabled || rule.failed) continue;
-        const scope = rule.spec.scope;
-        for (let id = 0; id < s.count; id++) {
-          if (scope.mode === 'groups' && ((1 << s.group[id]) & scope.groupsMask) === 0) continue;
-          if (scope.mode === 'selected' && s.selected[id] !== 1) continue;
-          if (scope.mode === 'range' && (id < scope.rangeStart || id > scope.rangeEnd)) continue;
-          this.vecPool.reset(); this.cursor.bind(id, c.dim); this.ctx.bind(id, c, this.tick, this.time);
-          try { rule.execute(this.cursor, this.ctx, rule.lookup); }
-          catch (error) {
-            rule.failed = true;
-            this.recordDiagnostic(rule.spec.id, '[运行错误] ' + conciseDiagnostic(error));
-            break;
-          }
-        }
+        if (!rule.spec.enabled || rule.failed || rule.spec.kind === 'color') continue;
+        s.nextMem.set(s.mem.subarray(0, s.count * 4));
+        this.evaluateRule(rule, false);
+        s.mem.set(s.nextMem.subarray(0, s.count * 4));
       }
-      s.mem.set(s.nextMem.subarray(0, s.count * 4));
+      this.motionR.set(s.customR); this.motionG.set(s.customG); this.motionB.set(s.customB);
+      this.motionColor.set(s.hasCustomColor); this.motionScale.set(s.scale);
       const damping = Math.max(0, 1 - c.damping * c.dt);
       for (let id = 0; id < s.count; id++) {
         let x = finite((s.velX[id] + s.accX[id] * c.dt + s.dvX[id]) * damping);
@@ -150,6 +156,28 @@ export class SimulationWorld {
       }
       if (c.dim === 2) s.enforce2D();
       this.tick++; this.time += c.dt;
+    }
+  }
+  private evaluateRule(rule: ActiveRule, displayOnly: boolean): void {
+    const s = this.store, c = this.config, scope = rule.spec.scope;
+    for (let id = 0; id < s.count; id++) {
+      if (scope.mode === 'groups' && ((1 << s.group[id]) & scope.groupsMask) === 0) continue;
+      if (scope.mode === 'selected' && s.selected[id] !== 1) continue;
+      if (scope.mode === 'range' && (id < scope.rangeStart || id > scope.rangeEnd)) continue;
+      this.vecPool.reset(); this.cursor.bind(id, c.dim, displayOnly); this.ctx.bind(id, c, this.tick, this.time);
+      try { rule.execute(this.cursor, this.ctx, rule.lookup); }
+      catch (error) {
+        rule.failed = true; this.recordDiagnostic(rule.spec.id, '[运行错误] ' + conciseDiagnostic(error)); break;
+      }
+    }
+  }
+  private evaluateColorRules(): void {
+    const s = this.store;
+    s.customR.set(this.motionR); s.customG.set(this.motionG); s.customB.set(this.motionB);
+    s.hasCustomColor.set(this.motionColor); s.scale.set(this.motionScale);
+    this.ctx.prepareGlobals(this.config.dim);
+    for (const rule of this.compiled) {
+      if (rule.spec.enabled && !rule.failed && rule.spec.kind === 'color') this.evaluateRule(rule, true);
     }
   }
   private axis(pos: Float32Array, vel: Float32Array, id: number, position: number, velocity: number, half: number): void {
@@ -188,9 +216,10 @@ export class SimulationWorld {
       positions[id * 3] = s.posX[id]; positions[id * 3 + 1] = s.posY[id]; positions[id * 3 + 2] = c.dim === 3 ? s.posZ[id] : 0;
       if (s.selected[id] === 1) selectedCount++;
     }
-    encodeInstanceColors(s, c.colorMode, colors);
+    this.evaluateColorRules();
+    const colorBounds = encodeInstanceColors(s, c.colorMode, colors, c.groups);
     return { tick: this.tick, dim: c.dim, count: s.count, bounds: { ...c.bounds }, selectedCount,
-      positions, colors, metrics, diagnostics: this.getRuleDiagnostics(), fps: finite(fps) };
+      positions, colors, scales: s.scale.slice(0, s.count), colorBounds, metrics, diagnostics: this.getRuleDiagnostics(), fps: finite(fps) };
   }
 }
 

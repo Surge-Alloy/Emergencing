@@ -16,7 +16,7 @@ let fps = 0;
 function emitSnapshot(): void {
   const snapshot = world.buildSnapshot(playing ? fps : 0);
   scope.postMessage({ type: 'snapshot', snapshot, paramSpecs: world.getCompiledParamSpecs(), config: world.getConfig() },
-    [snapshot.positions.buffer, snapshot.colors.buffer]);
+    [snapshot.positions.buffer, snapshot.colors.buffer, snapshot.scales.buffer]);
 }
 function emitRulesMeta(): void {
   scope.postMessage({ type: 'rulesMeta', paramSpecs: world.getCompiledParamSpecs(), diagnostics: world.getRuleDiagnostics() });
@@ -24,7 +24,8 @@ function emitRulesMeta(): void {
 function reportError(error: unknown): void {
   scope.postMessage({ type: 'error', message: conciseDiagnostic(error) });
 }
-function schedule(delay = 16): void {
+function intervalMs(): number { return Math.max(8, Math.round(1000 / Math.max(1, world.getConfig().ticksPerSecond))); }
+function schedule(delay = intervalMs()): void {
   if (!playing || timer !== undefined) return;
   timer = setTimeout(() => {
     timer = undefined;
@@ -37,7 +38,7 @@ function schedule(delay = 16): void {
     try { world.step(); emitSnapshot(); }
     catch (error) { playing = false; reportError(error); }
     // Schedule only after the preceding step and transfer finish, never catch up.
-    schedule(Math.max(0, 16 - (performance.now() - start)));
+    schedule(Math.max(0, intervalMs() - (performance.now() - start)));
   }, delay);
 }
 function setPlaying(next: boolean): void {
@@ -60,7 +61,7 @@ scope.onmessage = ({ data }) => {
       case 'setPlaying': setPlaying(data.playing); break;
       case 'stepOnce': world.step(data.substeps ?? 1); emitSnapshot(); break;
       case 'reset': world.reset(); emitSnapshot(); break;
-      case 'setConfig': world.setConfig(data.config); emitSnapshot(); break;
+      case 'setConfig': world.setConfig(data.config); if (data.config.ticksPerSecond !== undefined) setPlaying(playing); emitSnapshot(); break;
       case 'setSelection': world.setSelection(data.ids, data.additive); emitSnapshot(); break;
       case 'clearSelection': world.clearSelection(); emitSnapshot(); break;
       case 'setRules':

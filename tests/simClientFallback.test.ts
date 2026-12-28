@@ -209,9 +209,11 @@ async function snapshotMessage() {
 describe('Worker watchdog and protocol', () => {
   it('transfers snapshot arrays using structured clone', async () => {
     const message = await snapshotMessage();
-    const received = structuredClone(message, { transfer: [message.snapshot.positions.buffer, message.snapshot.colors.buffer] });
+    const received = structuredClone(message, { transfer: [message.snapshot.positions.buffer, message.snapshot.colors.buffer, message.snapshot.scales.buffer] });
     expect(message.snapshot.positions.byteLength).toBe(0);
     expect(message.snapshot.colors.byteLength).toBe(0);
+    expect(message.snapshot.scales.byteLength).toBe(0);
+    expect(received.snapshot.scales.length).toBe(2);
     expect(received.snapshot.positions.length).toBe(6);
     expect(received.config.count).toBe(2);
   });
@@ -328,7 +330,7 @@ describe('simulation worker message handling', () => {
     expect(latest().type).toBe('snapshot');
     const initial = latest();
     if (initial.type !== 'snapshot') throw new Error('Expected initial snapshot');
-    expect(scope.postMessage.mock.lastCall![1]).toEqual([initial.snapshot.positions.buffer, initial.snapshot.colors.buffer]);
+    expect(scope.postMessage.mock.lastCall![1]).toEqual([initial.snapshot.positions.buffer, initial.snapshot.colors.buffer, initial.snapshot.scales.buffer]);
     send({ type: 'setRules', rules: [rule()] });
     expect(scope.postMessage.mock.calls.at(-2)![0].type).toBe('rulesMeta');
     expect(latest()).toMatchObject({ type: 'snapshot', paramSpecs: { force: [{ key: 'force' }] } });
@@ -364,5 +366,48 @@ describe('simulation worker message handling', () => {
     const stopped = scope.postMessage.mock.calls.length;
     vi.advanceTimersByTime(1000);
     expect(scope.postMessage.mock.calls).toHaveLength(stopped);
+  });
+});
+
+
+describe('configurable simulation cadence', () => {
+  it('uses the requested frequency, reschedules edits and preserves idle pause behavior locally', () => {
+    vi.useFakeTimers(); vi.stubGlobal('Worker', undefined);
+    const client = new SimClient({ count: 2, ticksPerSecond: 12 });
+    try {
+      client.setPlaying(true); vi.advanceTimersByTime(82); expect(client.getState().snapshot!.tick).toBe(0);
+      vi.advanceTimersByTime(1); expect(client.getState().snapshot!.tick).toBe(1);
+      vi.advanceTimersByTime(83 * 2); expect(client.getState().snapshot!.tick).toBe(3);
+      client.setConfig({ ticksPerSecond: 1 }); vi.advanceTimersByTime(999); expect(client.getState().snapshot!.tick).toBe(3);
+      vi.advanceTimersByTime(1); expect(client.getState().snapshot!.tick).toBe(4);
+      client.setConfig({ ticksPerSecond: 120 }); vi.advanceTimersByTime(16); expect(client.getState().snapshot!.tick).toBe(6);
+      client.setPlaying(false); vi.advanceTimersByTime(10000); expect(client.getState().snapshot!.tick).toBe(6);
+    } finally { client.dispose(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('does not mistake a valid 1 Hz worker for a hung rule', async () => {
+    vi.useFakeTimers(); ControlledWorker.instances = []; vi.stubGlobal('Worker', ControlledWorker);
+    const client = new SimClient({ count: 2, ticksPerSecond: 1 }), worker = ControlledWorker.instances[0];
+    const message = await snapshotMessage(); message.config.ticksPerSecond = 1;
+    worker.reply(message); client.setPlaying(true);
+    try {
+      for (let i = 0; i < 5; i++) { vi.advanceTimersByTime(1000); worker.reply(message); }
+      expect(ControlledWorker.instances).toHaveLength(1); expect(client.getState().snapshot!.diagnostics).toEqual({});
+      vi.advanceTimersByTime(2200); expect(ControlledWorker.instances).toHaveLength(2);
+    } finally { client.dispose(); }
+  });
+  it('paces real worker callbacks at 12 Hz and reschedules a live frequency change', async () => {
+    vi.useFakeTimers(); vi.resetModules();
+    const scope = { onmessage: null as ((event: MessageEvent<MainToWorkerMsg>) => void) | null, postMessage: vi.fn() };
+    vi.stubGlobal('self', scope); await import('../src/worker/sim.worker');
+    const send = (data: MainToWorkerMsg) => scope.onmessage!({ data } as MessageEvent<typeof data>);
+    const tick = () => (scope.postMessage.mock.lastCall![0] as Extract<WorkerToMainMsg, { type: 'snapshot' }>).snapshot.tick;
+    send({ type: 'init', config: { count: 2, ticksPerSecond: 12 }, rules: [], playing: true });
+    try {
+      vi.advanceTimersByTime(82); expect(tick()).toBe(0); vi.advanceTimersByTime(1); expect(tick()).toBe(1);
+      send({ type: 'setConfig', config: { ticksPerSecond: 1 } });
+      vi.advanceTimersByTime(999); expect(tick()).toBe(1); vi.advanceTimersByTime(1); expect(tick()).toBe(2);
+    } finally { send({ type: 'setPlaying', playing: false }); }
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

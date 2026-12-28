@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_WORLD_CONFIG, SimulationWorld } from '../src/engine/world';
-import type { Dimension, RuleSpec } from '../src/engine/types';
+import { GROUP_PALETTE, type Dimension, type RuleSpec } from '../src/engine/types';
 import { JsRuleCompiler } from '../src/rules/jsCompiler';
 import { createDefaultCompilerRegistry } from '../src/rules/registry';
 import { PRESETS } from '../src/presets/presets';
@@ -61,7 +61,7 @@ it.each([
   [{ mode: 'selected' }, [2, 4]],
   [{ mode: 'range', rangeStart: 2, rangeEnd: 4 }, [2, 3, 4]],
 ] as const)('respects subset scope %j', (scope, ids) => {
-  const w = world(2, 6); w.setSelection([2, 4]);
+  const w = world(2, 6); w.store.group.set([0, 1, 2, 3, 0, 1]); w.setSelection([2, 4]);
   w.setRules([rule('p.addAccel(60, 0);', scope)]); w.step();
   for (let i = 0; i < 6; i++) expect(w.store.velX[i]).toBe((ids as readonly number[]).includes(i) ? 1 : 0);
 });
@@ -220,7 +220,7 @@ describe('NeighborView and RuleContext', () => {
     const b = ctx.within(20, undefined, ctx.G2);
     expect(a.count).toBe(1); expect(a.id(0)).toBe(1); expect(b.id(0)).toBe(2);
     expect(a.id(0)).toBe(1);
-    expect([ctx.G0, ctx.G1, ctx.G2, ctx.G3, ctx.ALL]).toEqual([1, 2, 4, 8, 15]);
+    expect([ctx.G0, ctx.G1, ctx.G2, ctx.G3, ctx.ALL]).toEqual([1, 2, 4, 8, 255]);
     expect([ctx.dt, ctx.time, ctx.tick, ctx.dim, ctx.count]).toEqual([1/60, 7/60, 7, 3, 3]);
     expect(ctx.bounds.halfW).toBe(300); expect(ctx.vec().len()).toBe(0);
     expect([ctx.vec(1, 2, 3).x, ctx.vec(1, 2, 3).y, ctx.vec(1, 2, 3).z]).toEqual([1, 2, 3]);
@@ -332,10 +332,10 @@ describe('world state, integration and diagnostics', () => {
     expect(w.getCompiledParamSpecs().test[0].defaultValue).toBe(60);
     expect(r.paramValues.force).toBe(120);
   });
-  it('double-buffers memory across rules and preserves unwritten slots', () => {
+  it('double-buffers each rule and commits memory between rules and preserves unwritten slots', () => {
     const w = world(2, 1); w.store.mem.set([2, 3, 4, 5]);
     w.setRules([rule('p.setMem(0,p.getMem(0)+1);'), { ...rule('p.setMem(1,p.getMem(0));'), id: 'second' }]);
-    w.step(); expect(Array.from(w.store.mem.subarray(0, 4))).toEqual([3, 2, 4, 5]);
+    w.step(); expect(Array.from(w.store.mem.subarray(0, 4))).toEqual([3, 3, 4, 5]);
   });
   it('disables faulting rules without crashing or stopping healthy rules', () => {
     const w = world(2, 2);
@@ -443,10 +443,10 @@ describe('emergence metrics and instance colors', () => {
     const index = computeEmergenceMetrics(store, grid, 3).clusterIndex;
     expect(index).toBeGreaterThan(0.85); expect(index).toBeLessThan(1.15);
   });
-  it('populates density for every particle above 4000 and caps counts at 64', () => {
+  it('populates density for every particle above 4000 without truncating neighbor counts', () => {
     const w = world(2, 4100); w.store.localDensity.fill(-1); const frame = w.buildSnapshot();
-    expect(frame.metrics.avgNeighbors).toBe(64);
-    expect(Array.from(w.store.localDensity.subarray(0, 4100)).every(n => n === 64)).toBe(true);
+    expect(frame.metrics.avgNeighbors).toBe(4099);
+    expect(Array.from(w.store.localDensity.subarray(0, 4100)).every(n => n === 4099)).toBe(true);
   });
   it('rebuilds snapshot grid after integration rather than using stale cell lists', () => {
     const w = world(2, 2); w.store.posX.set([-100, 100]); w.store.velX.set([100, -100]);
@@ -454,17 +454,19 @@ describe('emergence metrics and instance colors', () => {
   });
   it('encodes group RGB, ordered speed/density ramps and selected highlights', () => {
     const { store } = api(3, 4); store.group.set([0, 1, 2, 3]);
-    const colors = new Float32Array(14).fill(-1); encodeInstanceColors(store, 'group', colors);
+    const groups = GROUP_PALETTE.map((color, i) => ({ name: `G${i}`, color, ratio: 1 }));
+    const colors = new Float32Array(14).fill(-1); encodeInstanceColors(store, 'group', colors, groups);
     expect(colors[0]).toBeCloseTo(0x38 / 255); expect(colors[1]).toBeCloseTo(0xbd / 255); expect(colors[2]).toBeCloseTo(0xf8 / 255);
     expect(new Set([colors[0], colors[3], colors[6], colors[9]]).size).toBe(4); expect(colors[12]).toBe(-1);
-    const original = colors.slice(); store.selected.fill(1); encodeInstanceColors(store, 'group', colors);
+    const original = colors.slice(); store.selected.fill(1); encodeInstanceColors(store, 'group', colors, groups);
     for (let i = 0; i < 4; i++) {
       expect(colors[i*3+1]).toBeGreaterThan(original[i*3+1]); expect(colors[i*3+2]).toBeGreaterThan(original[i*3+2]);
     }
     store.selected.fill(0); store.velX.set([0, 60, 120, 180]); encodeInstanceColors(store, 'speed', colors);
-    expect(Array.from(colors.slice(9, 12))).toEqual([1, 1, 1]); expect(colors[0]).toBeLessThan(colors[6]);
+    expect(colors[9]).toBeCloseTo(0xfb / 255 * 0.24375 + 0.75625); expect(colors[0]).toBeLessThan(colors[6]);
     store.localDensity.set([0, 16, 32, 48]); encodeInstanceColors(store, 'density', colors);
-    expect(colors[9]).toBeCloseTo(0xfa / 255); expect(colors[10]).toBeCloseTo(0xcc / 255);
+    expect(colors[9]).toBeCloseTo(0xa3 / 255 * 0.24375 + 0xfa / 255 * 0.75625);
+    expect(colors[10]).toBeCloseTo(0xe6 / 255 * 0.24375 + 0xcc / 255 * 0.75625);
     expect(() => encodeInstanceColors(store, 'group', new Float32Array(3))).toThrow();
   });
   it('returns zero metrics for an empty store', () => {

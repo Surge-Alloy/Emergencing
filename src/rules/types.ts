@@ -26,9 +26,10 @@ const f32 = (v: number) => Number.isFinite(v) && Number.isFinite(Math.fround(v))
 export class ParticleCursor {
   private index = 0;
   private dimension: Dimension = 2;
+  private displayOnly = false;
   constructor(private readonly store: ParticleStore, private readonly pool: VecPool) {}
   /** @internal Rebound by the world before each invocation */
-  bind(id: number, dim: Dimension): void { this.index = id; this.dimension = dim; }
+  bind(id: number, dim: Dimension, displayOnly = false): void { this.index = id; this.dimension = dim; this.displayOnly = displayOnly; }
   get id(): number { return this.index; }
   get group(): number { return this.store.group[this.id]; }
   get selected(): boolean { return this.store.selected[this.id] === 1; }
@@ -44,9 +45,35 @@ export class ParticleCursor {
   get vel(): PooledVec3 { return this.pool.alloc(this.vx, this.vy, this.vz); }
   getMem(slot: number): number { return this.store.mem[this.id * 4 + (slot & 3)]; }
   setMem(slot: number, value: number): void {
-    if (f32(value)) this.store.nextMem[this.id * 4 + (slot & 3)] = value;
+    if (!this.displayOnly && f32(value)) this.store.nextMem[this.id * 4 + (slot & 3)] = value;
+  }
+  setColor(r: number, g: number, b: number): void {
+    if (![r, g, b].every(Number.isFinite)) return;
+    const divisor = Math.max(r, g, b) > 1.5 ? 255 : 1;
+    this.writeColor(r / divisor, g / divisor, b / divisor);
+  }
+  private writeColor(r: number, g: number, b: number): void {
+    const clamp = (v: number) => Math.max(0, Math.min(1, v));
+    this.store.customR[this.id] = clamp(r); this.store.customG[this.id] = clamp(g);
+    this.store.customB[this.id] = clamp(b); this.store.hasCustomColor[this.id] = 1;
+  }
+  setRgb(r: number, g: number, b: number): void {
+    if ([r, g, b].every(Number.isFinite)) this.writeColor(r / 255, g / 255, b / 255);
+  }
+  setHsl(h: number, s: number, l: number): void {
+    if (![h, s, l].every(Number.isFinite)) return;
+    h = ((h % 360) + 360) % 360 / 60;
+    s = Math.max(0, Math.min(1, s)); l = Math.max(0, Math.min(1, l));
+    const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(h % 2 - 1)), m = l - c / 2;
+    const rgb = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] :
+      h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
+    this.writeColor(rgb[0] + m, rgb[1] + m, rgb[2] + m);
+  }
+  setScale(scale: number): void {
+    if (Number.isFinite(scale)) this.store.scale[this.id] = Math.max(0.08, Math.min(3, scale));
   }
   private accumulate(x: Float32Array, y: Float32Array, z: Float32Array, a: number, b: number, c: number): void {
+    if (this.displayOnly) return;
     const id = this.id;
     if (f32(a) && f32(x[id] + a)) x[id] += a;
     if (f32(b) && f32(y[id] + b)) y[id] += b;
@@ -101,6 +128,7 @@ export class NeighborView {
   }
   id(i: number): number { this.check(i); return this.buffer.ids[i]; }
   dist(i: number): number { this.check(i); return Math.sqrt(this.buffer.distSq[i]); }
+  mem(i: number, slot = 0): number { return this.store.mem[this.id(i) * 4 + (slot & 3)]; }
   group(i: number): number { return this.store.group[this.id(i)]; }
   x(i: number): number { this.check(i); return this.store.posX[this.self] + this.buffer.dx[i]; }
   y(i: number): number { this.check(i); return this.store.posY[this.self] + this.buffer.dy[i]; }
@@ -145,7 +173,39 @@ export class NeighborView {
 }
 
 export class RuleContext {
-  readonly G0 = 1; readonly G1 = 2; readonly G2 = 4; readonly G3 = 8; readonly ALL = 15;
+  readonly G0 = 1; readonly G1 = 2; readonly G2 = 4; readonly G3 = 8;
+  readonly G4 = 16; readonly G5 = 32; readonly G6 = 64; readonly G7 = 128; readonly ALL = 255;
+  private readonly centroid = new Float64Array(3);
+  private readonly velocity = new Float64Array(3);
+  private readonly groupCentroids = new Float64Array(24);
+  private readonly groupCounts = new Uint32Array(8);
+  /** @internal One O(N) reduction per rule pass, never per particle */
+  prepareGlobals(dim: Dimension): void {
+    this.centroid.fill(0); this.velocity.fill(0); this.groupCentroids.fill(0); this.groupCounts.fill(0);
+    const s = this.store;
+    for (let id = 0; id < s.count; id++) {
+      const g = s.group[id], at = g * 3;
+      this.groupCounts[g]++;
+      this.centroid[0] += s.posX[id]; this.centroid[1] += s.posY[id];
+      this.centroid[2] += dim === 3 ? s.posZ[id] : 0;
+      this.velocity[0] += s.velX[id]; this.velocity[1] += s.velY[id];
+      this.velocity[2] += dim === 3 ? s.velZ[id] : 0;
+      this.groupCentroids[at] += s.posX[id]; this.groupCentroids[at + 1] += s.posY[id];
+      this.groupCentroids[at + 2] += dim === 3 ? s.posZ[id] : 0;
+    }
+    for (let axis = 0; axis < 3; axis++) {
+      this.centroid[axis] /= s.count || 1; this.velocity[axis] /= s.count || 1;
+      for (let g = 0; g < 8; g++) this.groupCentroids[g * 3 + axis] /= this.groupCounts[g] || 1;
+    }
+  }
+  get center(): PooledVec3 { return this.pool.alloc(this.centroid[0], this.centroid[1], this.centroid[2]); }
+  get meanVel(): PooledVec3 { return this.pool.alloc(this.velocity[0], this.velocity[1], this.velocity[2]); }
+  groupCenter(groupId: number): PooledVec3 {
+    if (!Number.isInteger(groupId) || groupId < 0 || groupId > 7 || !this.groupCounts[groupId]) return this.center;
+    const at = groupId * 3;
+    return this.pool.alloc(this.groupCentroids[at], this.groupCentroids[at + 1], this.groupCentroids[at + 2]);
+  }
+  get gridPitch(): number { return this.config.spawnLayout === 'grid' ? this.store.gridPitch : this.config.cellSize; }
   private config!: WorldConfig;
   private particleId = 0;
   private tickValue = 0;
@@ -176,12 +236,12 @@ export class RuleContext {
     view.bind(this.particleId, this.dim);
     return view;
   }
-  nearest(k: number, maxRadius = 120, groupMask = 15): NeighborView {
+  nearest(k: number, maxRadius = 120, groupMask = 255): NeighborView {
     const view = this.view(k);
     this.grid.queryNearest(this.store, this.particleId, k, maxRadius, groupMask, view.buffer);
     return view;
   }
-  within(radius: number, maxCount = 48, groupMask = 15): NeighborView {
+  within(radius: number, maxCount = 48, groupMask = 255): NeighborView {
     const view = this.view(maxCount);
     this.grid.queryWithin(this.store, this.particleId, radius, maxCount, groupMask, view.buffer);
     return view;

@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import type { RuleSpec, WorldConfig } from './engine/types';
+import type { RuleKind, RuleSpec, WorldConfig } from './engine/types';
 import { SimClient } from './worker/simClient';
+import { GroupPanel } from './components/GroupPanel';
+import { serializeRuleGroupFile, type RuleGroupFile } from './presets/ruleGroupFile';
 import { PRESETS } from './presets/presets';
 import { TopBar } from './components/TopBar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ViewportCanvas } from './components/ViewportCanvas';
-import { RuleWorkbench, NEW_RULE_CODE } from './components/RuleWorkbench';
+import { RuleWorkbench, NEW_RULE_CODE, NEW_COLOR_RULE_CODE } from './components/RuleWorkbench';
 import { MetricsPanel } from './components/MetricsPanel';
 import { defaultWorkspace, randomSubset, readWorkspace, WORKSPACE_KEY } from './workspace';
 
 export default function App() {
   const [initial] = useState(readWorkspace);
+  const [customPresets, setCustomPresets] = useState(initial.customPresets);
   const [presetId, setPresetId] = useState(initial.presetId);
   const [workspaceEpoch, setWorkspaceEpoch] = useState(0);
   const [state, setState] = useState<ReturnType<SimClient['getState']>>({
@@ -31,7 +34,7 @@ export default function App() {
   }, [initial]);
 
   // Compare serialized workspace content, not frame object identity, before saving
-  const serialized = JSON.stringify({ presetId, config: state.config, rules: state.rules });
+  const serialized = JSON.stringify({ presetId, config: state.config, rules: state.rules, customPresets });
   useEffect(() => {
     try { localStorage.setItem(WORKSPACE_KEY, serialized); setStorageWarning(''); }
     catch { setStorageWarning('[本地存储不可用] 当前会话未持久化但可正常运行'); }
@@ -58,7 +61,7 @@ export default function App() {
     client.setRules(client.getState().rules.map(rule => rule.id === id ? { ...rule, ...patch } : rule));
   });
   const onPreset = (id: string) => {
-    const preset = PRESETS.find(item => item.id === id);
+    const preset = [...PRESETS, ...customPresets].find(item => item.id === id);
     if (!preset) return;
     setPresetId(id); setWorkspaceEpoch(epoch => epoch + 1);
     run(client => client.loadPreset(preset));
@@ -71,19 +74,39 @@ export default function App() {
       client.reset(); client.setPlaying(true);
     });
   };
-  const onAddRule = () => run(client => {
+  const onAddRule = (kind: RuleKind = 'motion') => run(client => {
     const rules = client.getState().rules;
     const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    client.setRules([...rules, { id: `custom-${id}`, name: '自定义粒子规则', enabled: true,
-      language: 'js', scope: { mode: 'all', groupsMask: 15, rangeStart: 0, rangeEnd: Math.max(0, state.config.count - 1) },
-      code: NEW_RULE_CODE, paramValues: {} }]);
+    client.setRules([...rules, { id: `custom-${id}`, name: kind === 'color' ? '自定义颜色规则' : '自定义运动规则', enabled: true, kind,
+      language: 'js', scope: { mode: 'all', groupsMask: 255, rangeStart: 0, rangeEnd: Math.max(0, state.config.count - 1) },
+      code: kind === 'color' ? NEW_COLOR_RULE_CODE : NEW_RULE_CODE, paramValues: {} }]);
+    if (kind === 'color') client.setConfig({ colorMode: 'rule' });
   });
+
+  const onImport = (file: RuleGroupFile) => {
+    const existing = new Set([...PRESETS, ...customPresets].map(preset => preset.id));
+    let id = file.id;
+    for (let suffix = 1; existing.has(id); suffix++) id = `imported-${file.id.slice(0, 100)}-${suffix}`;
+    const imported = { ...file, id };
+    setCustomPresets(presets => [...presets, imported]); setPresetId(id); setWorkspaceEpoch(epoch => epoch + 1);
+    run(client => client.loadPreset(imported));
+  };
+  const onExport = () => {
+    const current = clientRef.current?.getState() ?? state;
+    const preset = [...PRESETS, ...customPresets].find(item => item.id === presetId) ?? PRESETS[0];
+    const raw = serializeRuleGroupFile(preset, current.config, current.rules);
+    const url = URL.createObjectURL(new Blob([raw], { type: 'application/json;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url; link.download = `${presetId.replace(/[^a-zA-Z0-9_-]/g, '_')}.emergencing.json`;
+    try { document.body.append(link); link.click(); }
+    finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 0); }
+  };
 
   return <main className="laboratory">
     <TopBar config={state.config} playing={state.playing} snapshot={state.snapshot} presetId={presetId} onConfig={onConfig}
       onTogglePlaying={() => run(client => client.togglePlaying())} onStep={() => run(client => client.stepOnce())}
-      onReset={() => run(client => client.reset())} onPreset={onPreset} onResetDefault={resetDefault} />
+      onReset={() => run(client => client.reset())} onPreset={onPreset} onResetDefault={resetDefault} customPresets={customPresets} onImport={onImport} onExport={onExport} />
     <section className="simulation-area" aria-label="粒子涌现分析器">
       <div className="viewport-shell">
         <div className="viewport-heading"><span className="status-light" /><span>[实时场域] {state.config.dim}D / Y轴向上</span>
@@ -96,12 +119,13 @@ export default function App() {
       <MetricsPanel key={`${workspaceEpoch}:${state.config.seed}:${state.config.dim}:${state.config.count}`}
         snapshot={state.snapshot} config={state.config} onConfig={onConfig} />
     </section>
-    <RuleWorkbench key={workspaceEpoch} rules={state.rules} count={state.config.count}
+    <div className="right-sidebar"><GroupPanel groups={state.config.groups} count={state.config.count} onChange={groups => onConfig({ groups })} />
+    <RuleWorkbench groups={state.config.groups} key={workspaceEpoch} rules={state.rules} count={state.config.count}
       selectedCount={state.snapshot?.selectedCount ?? 0} diagnostics={state.snapshot?.diagnostics ?? {}} paramSpecs={state.paramSpecs}
       onChangeRule={onChangeRule} onAddRule={onAddRule}
       onDeleteRule={id => run(client => client.setRules(client.getState().rules.filter(rule => rule.id !== id)))}
       onUpdateParams={(id, values) => run(client => client.updateRuleParams(id, values))}
       onRandomSelection={() => run(client => client.selectParticles(randomSubset(client.getState().config.count)))}
-      onClearSelection={() => run(client => client.clearSelection())} />
+      onClearSelection={() => run(client => client.clearSelection())} /></div>
   </main>;
 }

@@ -163,7 +163,7 @@ export class SpatialHashGrid {
     if (!this.built) throw new Error('请先构建空间网格再查询');
     const limit = Math.min(out.capacity, Math.floor(requested));
     if (
-      !(limit > 0) || !(radius >= 0) || (groupMask & 15) === 0 ||
+      !(limit > 0) || !(radius >= 0) || (groupMask & 255) === 0 ||
       !Number.isInteger(selfId) || selfId < 0 || selfId >= store.count
     ) return out;
 

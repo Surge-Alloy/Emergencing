@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { RuleParamSpec, RuleScope, RuleSpec } from '../engine/types';
+import { DEFAULT_GROUPS, GROUP_PALETTE, type GroupSpec, type RuleKind, type RuleParamSpec, type RuleScope, type RuleSpec } from '../engine/types';
 import { ErrorBoundary } from './ErrorBoundary';
 import { CodeEditor, PARTICLE_COMPLETIONS } from './CodeEditor';
 import { formatValue } from '../format';
@@ -12,6 +12,12 @@ const nb = ctx.nearest(8, 90);
 if (nb.count > 0) {
   p.steerToward(nb.meanPos(), gain);
 }`;
+export const NEW_COLOR_RULE_CODE = `// Distance from swarm center controls the display
+const radius = param('radius', 250, 1, 800, 1);
+const gain = param('gain', 1, 0, 2, 0.05);
+const t = Math.min(1, p.pos.sub(ctx.center).len() / radius);
+p.setRgb(255 * t * gain, 180 * (1 - t), 255 * (1 - t));
+p.setScale(0.6 + t);`;
 export const API_EXAMPLES = `// Read-only snapshot / synchronous actions
 const gain = param('gain', 1.0, 0, 10, 0.1);
 const nb = ctx.nearest(8, 90, ctx.ALL);
@@ -20,25 +26,37 @@ p.addAccel(0, -9.8, 0);
 // Scratch vectors are valid for this particle invocation only
 p.addAccelVec(ctx.vec(1, 0, 0), gain);
 // Memory slots 0..3 persist across ticks
-p.setMem(0, p.getMem(0) + ctx.dt);`;
-export const GROUP_COLORS = ['#38bdf8', '#f59e0b', '#10b981', '#fb7185'];
+p.setMem(0, p.getMem(0) + ctx.dt);
+// Each motion rule commits memory before the next pass
+if (nb.count > 0) p.setMem(1, nb.mem(0, 0));
+const center = ctx.center;
+const groupCenter = ctx.groupCenter(p.group);
+const meanVel = ctx.meanVel;
+const pitch = ctx.gridPitch;
+const mask = ctx.G0 | ctx.G1 | ctx.G2 | ctx.G3 | ctx.G4 | ctx.G5 | ctx.G6 | ctx.G7;
+p.setColor(0.2, 0.7, 1);
+p.setRgb(56, 189, 248);
+p.setHsl(200, 0.8, 0.6);
+p.setScale(1);`;
+export const GROUP_COLORS = GROUP_PALETTE;
 
 export interface RuleWorkbenchProps {
   rules: RuleSpec[];
+  groups?: GroupSpec[];
   count: number;
   selectedCount: number;
   diagnostics: Record<string, string>;
   paramSpecs: Record<string, RuleParamSpec[]>;
   onChangeRule: (id: string, patch: Partial<RuleSpec>) => void;
-  onAddRule: () => void;
+  onAddRule: (kind?: RuleKind) => void;
   onDeleteRule: (id: string) => void;
   onUpdateParams: (id: string, values: Record<string, number>) => void;
   onRandomSelection: () => void;
   onClearSelection: () => void;
 }
 
-function RuleCard({ rule, count, diagnostic, specs, onChangeRule, onDeleteRule, onUpdateParams }: {
-  rule: RuleSpec; count: number; diagnostic?: string; specs: RuleParamSpec[];
+function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDeleteRule, onUpdateParams }: {
+  rule: RuleSpec; count: number; groups: GroupSpec[]; diagnostic?: string; specs: RuleParamSpec[];
 } & Pick<RuleWorkbenchProps, 'onChangeRule' | 'onDeleteRule' | 'onUpdateParams'>) {
   const [draft, setDraft] = useState(rule.code);
   const draftRef = useRef(draft);
@@ -60,6 +78,8 @@ function RuleCard({ rule, count, diagnostic, specs, onChangeRule, onDeleteRule, 
       <button className="danger" aria-label={`删除规则 ${rule.name}`} onClick={() => onDeleteRule(rule.id)}>[删除]</button>
     </div>
     <div className="rule-meta">
+      <button aria-label="切换规则类型" onClick={() => onChangeRule(rule.id, { kind: rule.kind === 'color' ? 'motion' : 'color' })}>
+        {rule.kind === 'color' ? '[颜色规则]' : '[运动规则]'}</button>
       <div className="button-group" aria-label="规则语言">
         <button aria-pressed={rule.language === 'js'} onClick={() => onChangeRule(rule.id, { language: 'js' })}>[JS 规则]</button>
         <button aria-pressed={rule.language === 'dsl'} onClick={() => onChangeRule(rule.id, { language: 'dsl' })}>[DSL 二期预留]</button>
@@ -70,7 +90,7 @@ function RuleCard({ rule, count, diagnostic, specs, onChangeRule, onDeleteRule, 
       <span className="field-label">作用范围</span>
       <div className="button-group scope-modes">{(['all', 'groups', 'selected', 'range'] as const).map(mode =>
         <button key={mode} aria-pressed={rule.scope.mode === mode} onClick={() => scope({ mode })}>{mode === 'all' ? '[全部粒子]' : mode === 'groups' ? '[指定分组]' : mode === 'selected' ? '[框选子集]' : '[ID 区间]'}</button>)}</div>
-      {rule.scope.mode === 'groups' && <div className="group-chips">{GROUP_COLORS.map((color, index) =>
+      {rule.scope.mode === 'groups' && <div className="group-chips">{groups.map(({ color }, index) =>
         <button key={index} className="group-chip" style={{ '--group-color': color } as CSSProperties}
           aria-pressed={!!(rule.scope.groupsMask & (1 << index))}
           onClick={() => scope({ groupsMask: rule.scope.groupsMask ^ (1 << index) })}>[G{index}]</button>)}</div>}
@@ -104,12 +124,13 @@ export function RuleWorkbench(props: RuleWorkbenchProps) {
   const [showApi, setShowApi] = useState(false);
   return <aside className="workbench" aria-label="规则工作台">
     <div className="workbench-header"><h2>[规则栈]</h2><span className="muted">{props.rules.length} 条规则</span>
-      <button onClick={props.onAddRule}>[+ 新增规则]</button>
+      <button onClick={() => props.onAddRule('motion')}>[+ 新增运动规则]</button>
+      <button onClick={() => props.onAddRule('color')}>[+ 新增颜色规则]</button>
       <button aria-expanded={showApi} aria-controls="api-reference" onClick={() => setShowApi(value => !value)}>[接口速查]</button></div>
     {showApi && <section className="api-reference" id="api-reference" aria-label="粒子规则接口">
       <h3>[JS 规则接口] 只读快照输入 / 同步累加输出 | 代码保持纯英文免切输入法</h3>
       <pre>{API_EXAMPLES}</pre>
-      <div className="hint">统一 Y 轴向上 / 2D 自动锁定 Z = 0 / 分组掩码 G0=1 G1=2 G2=4 G3=8</div>
+      <div className="hint">统一 Y 轴向上 / 2D 自动锁定 Z = 0 / 分组掩码 G0=1 G1=2 G2=4 G3=8 G4=16 G5=32 G6=64 G7=128</div>
       <dl>{PARTICLE_COMPLETIONS.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.detail}</dd></div>)}</dl>
     </section>}
     <section className="selection-helper" aria-label="粒子选择工具">
@@ -120,7 +141,7 @@ export function RuleWorkbench(props: RuleWorkbenchProps) {
     {props.diagnostics.$worker && <div className="diagnostic worker-diagnostic" role="alert">{props.diagnostics.$worker}</div>}
     <div className="rule-list">
       {props.rules.length === 0 && <div className="empty-state">[暂无规则] 粒子作自由惯性运动 / 点击上方新增规则开始实验</div>}
-      {props.rules.map(rule => <RuleCard key={rule.id} rule={rule} count={props.count} diagnostic={props.diagnostics[rule.id]}
+      {props.rules.map(rule => <RuleCard key={rule.id} rule={rule} count={props.count} groups={props.groups ?? DEFAULT_GROUPS} diagnostic={props.diagnostics[rule.id]}
         specs={props.paramSpecs[rule.id] ?? []} onChangeRule={props.onChangeRule} onDeleteRule={props.onDeleteRule} onUpdateParams={props.onUpdateParams} />)}
     </div>
   </aside>;

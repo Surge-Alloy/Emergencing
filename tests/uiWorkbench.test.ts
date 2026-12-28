@@ -174,11 +174,11 @@ describe('workspace restoration', () => {
     }
   });
 
-  it('ignores English v1 caches and starts from Chinese v2 defaults', () => {
+  it('ignores legacy caches and starts from Chinese v3 defaults', () => {
     const old = defaultWorkspace(); old.rules[0].name = 'Legacy English Rule'; old.config.seed = 999;
     const getItem = vi.fn((key: string) => key === 'emergencing.workspace.v1' ? JSON.stringify(old) : null);
     vi.stubGlobal('localStorage', { getItem });
-    expect(WORKSPACE_KEY).toBe('emergencing.workspace.v2');
+    expect(WORKSPACE_KEY).toBe('emergencing.workspace.v3');
     expect(readWorkspace()).toEqual(defaultWorkspace());
     expect(readWorkspace().rules[0].name).toMatch(/[\u4e00-\u9fff]/u);
     expect(getItem).not.toHaveBeenCalledWith('emergencing.workspace.v1');
@@ -203,7 +203,7 @@ describe('workspace restoration', () => {
       (w: ReturnType<typeof defaultWorkspace>) => { w.config.dt = 0; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.config.damping = -1; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.config.count = 16385; },
-      (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].scope.groupsMask = 16; },
+      (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].scope.groupsMask = 256; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].paramValues.bad = Infinity; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.rules.push(structuredClone(w.rules[0])); },
       (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].code = '// \u4e2d'; },
@@ -258,7 +258,7 @@ describe('metric history and subset helpers', () => {
     store.resetSeeded(4, 42, 2, defaultWorkspace().config.bounds, 20);
     store.group.set([0, 1, 2, 3]);
     const colors = new Float32Array(12);
-    encodeInstanceColors(store, 'group', colors);
+    encodeInstanceColors(store, 'group', colors, GROUP_COLORS.map((color, i) => ({ name: `G${i}`, color, ratio: 1 })));
     for (let group = 0; group < 4; group++) {
       const color = Number.parseInt(GROUP_COLORS[group].slice(1), 16);
       for (let channel = 0; channel < 3; channel++) expect(colors[group * 3 + channel]).toBeCloseTo(((color >> (16 - channel * 8)) & 255) / 255, 6);
@@ -321,7 +321,7 @@ describe('server-renderable UI shell', () => {
       expect(drawer.textContent).toContain('统一 Y 轴向上 / 2D 自动锁定 Z = 0 / 分组掩码 G0=1 G1=2 G2=4 G3=8');
       expect([...drawer.querySelectorAll('dt')].map(node => node.textContent)).toEqual(PARTICLE_COMPLETIONS.map(item => item.label));
       for (const node of drawer.querySelectorAll('dd')) expect(node.textContent).toMatch(/[\u4e00-\u9fff]/u);
-      for (const [label, callback] of [['[+ 新增规则]', add], ['[随机抽选 15%]', random], ['[清空选择]', clear]] as const) {
+      for (const [label, callback] of [['[+ 新增运动规则]', add], ['[随机抽选 15%]', random], ['[清空选择]', clear]] as const) {
         const button = [...container.querySelectorAll('button')].find(node => node.textContent === label)!;
         await act(() => button.click());
         expect(callback).toHaveBeenCalledOnce();
@@ -346,7 +346,7 @@ describe('server-renderable UI shell', () => {
       onUpdateParams: vi.fn(), onRandomSelection: vi.fn(), onClearSelection: vi.fn() }));
     expect(html).toContain('当前已选子集: 270');
     expect(html).toContain('aria-pressed="true">' + ({ all: '[全部粒子]', groups: '[指定分组]', selected: '[框选子集]', range: '[ID 区间]' }[mode]));
-    if (mode === 'groups') for (let group = 0; group < 4; group++) { expect(html).toContain('[G' + group + ']'); expect(html).toContain(GROUP_COLORS[group]); }
+    if (mode === 'groups') for (let group = 0; group < defaultWorkspace().config.groups.length; group++) { expect(html).toContain('[G' + group + ']'); expect(html).toContain(GROUP_COLORS[group]); }
     if (mode === 'selected') expect(html).toContain('按住 Shift 在视口拖拽框选');
     if (mode === 'range') { expect(html).toContain('起始 ID'); expect(html).toContain('结束 ID'); expect(html).toContain('max="1799"'); }
   });

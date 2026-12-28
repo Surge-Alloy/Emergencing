@@ -1,4 +1,4 @@
-import type { RuleSpec, WorldConfig } from '../engine/types';
+import { GROUP_PALETTE, type RuleSpec, type WorldConfig } from '../engine/types';
 
 export interface PresetDefinition {
   id: string;
@@ -7,10 +7,12 @@ export interface PresetDefinition {
   config: Partial<WorldConfig>;
   rules: RuleSpec[];
 }
-function rule(id: string, name: string, code: string, groupsMask = 15): RuleSpec {
+function rule(id: string, name: string, code: string, groupsMask = 255): RuleSpec {
   return { id, name, code: code.trim(), enabled: true, language: 'js', paramValues: {},
-    scope: { mode: groupsMask === 15 ? 'all' : 'groups', groupsMask, rangeStart: 0, rangeEnd: 0 } };
+    scope: { mode: groupsMask === 255 ? 'all' : 'groups', groupsMask, rangeStart: 0, rangeEnd: 0 } };
 }
+
+const fourGroups = () => GROUP_PALETTE.slice(0, 4).map((color, i) => ({ name: `G${i} 族群`, color, ratio: 25 }));
 
 const lifeMatrix = [
   [0.65, 0.95, -0.5, -0.75],
@@ -80,7 +82,7 @@ if (p.speed > 0.001) p.steerVelocity(p.vel.norm().scale(param('cruise', 55, 10, 
   {
     id: 'particle-life', name: '非对称粒子生命 Particle Life',
     summary: '四物种非对称吸引排斥矩阵 / 自发涌现追逐滑翔体与细胞环',
-    config: { count: 2200, seed: 2026, boundary: 'wrap', damping: 1.8, initialSpeed: 8, maxSpeed: 125, cellSize: 50 },
+    config: { groups: fourGroups(), count: 2200, seed: 2026, boundary: 'wrap', damping: 1.8, initialSpeed: 8, maxSpeed: 125, cellSize: 50 },
     rules: lifeMatrix.map((row, group) => rule(`life-g${group}`, `物种非对称交互 [分组 G${group}]`, `
 const radius = param('radius', 85, 30, 160, 1);
 const core = param('core_fraction', 0.24, 0.1, 0.5, 0.01);
@@ -99,7 +101,7 @@ for (let i = 0; i < nb.count; i++) {
   {
     id: 'predator-prey', name: '捕食者与猎物群体博弈',
     summary: 'G0 G1 G2 猎物八邻域结群逃逸 / G3 捕食者高速追踪围猎',
-    config: { count: 1800, seed: 404, boundary: 'wrap', damping: 0.03, initialSpeed: 42, maxSpeed: 190, cellSize: 55 },
+    config: { groups: fourGroups(), count: 1800, seed: 404, boundary: 'wrap', damping: 0.03, initialSpeed: 42, maxSpeed: 190, cellSize: 55 },
     rules: [
       rule('prey', '结群与逃逸 [分组 G0 G1 G2]', `
 const flock = ctx.nearest(8, param('flock_radius', 95, 30, 180, 1), ctx.G0 | ctx.G1 | ctx.G2);

@@ -147,3 +147,18 @@ input[type='range']::-moz-range-thumb { width: 8px; height: 12px; border: 1px so
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.right-sidebar { min-height: 0; overflow-y: auto; overflow-x: hidden; background: #0b111d; border-left: 1px solid var(--border); }
+.right-sidebar .workbench { width: 100%; overflow: visible; border-left: 0; }
+.group-panel { padding: 12px; border-bottom: 1px solid var(--border); display: grid; gap: 10px; }
+.group-panel-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.group-panel-header h2 { color: #f1f5f9; margin-right: auto; }
+.proportion-bar { display: flex; height: 9px; background: #1e293b; overflow: hidden; }
+.proportion-bar span { display: block; height: 100%; }
+.group-ratio-row { display: grid; grid-template-columns: 30px 32px minmax(40px, 1fr) 110px; align-items: center; gap: 7px; }
+.group-ratio-row input[type='color'] { width: 28px; height: 25px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.group-ratio-row output { text-align: right; color: #94a3b8; }
+.world-controls { overflow-y: auto; }
+.file-warning { width: 100%; color: #fda4af; }
+.color-bounds { color: #7dd3fc; }
+@media (max-width: 900px) { .right-sidebar { width: 100%; } }

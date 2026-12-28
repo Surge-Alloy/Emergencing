@@ -17,21 +17,22 @@ const overlayStyle: CSSProperties = {
   position: 'absolute', zIndex: 1, font: '11px monospace', color: '#94a3b8',
 };
 
-export function writeInstancePositions(matrixArray: Float32Array, positions: Float32Array, count: number, dim: Dimension): number {
+export function writeInstancePositions(matrixArray: Float32Array, positions: Float32Array, count: number, dim: Dimension, scales?: Float32Array): number {
   const activeCount = Math.min(Math.max(0, Math.floor(count)), Math.floor(matrixArray.length / 16), Math.floor(positions.length / 3));
   for (let id = 0; id < activeCount; id++) {
     const offset = id * 16, p = id * 3;
-    matrixArray[offset] = 1;
+    const scale = scales ? scales[id] : 1;
+    matrixArray[offset] = scale;
     matrixArray[offset + 1] = 0;
     matrixArray[offset + 2] = 0;
     matrixArray[offset + 3] = 0;
     matrixArray[offset + 4] = 0;
-    matrixArray[offset + 5] = 1;
+    matrixArray[offset + 5] = scale;
     matrixArray[offset + 6] = 0;
     matrixArray[offset + 7] = 0;
     matrixArray[offset + 8] = 0;
     matrixArray[offset + 9] = 0;
-    matrixArray[offset + 10] = 1;
+    matrixArray[offset + 10] = scale;
     matrixArray[offset + 11] = 0;
     matrixArray[offset + 12] = positions[p];
     matrixArray[offset + 13] = positions[p + 1];
@@ -181,7 +182,7 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
           renderedSnapshot = frame;
           mesh.count = frame ? Math.min(capacity, frame.count, Math.floor(frame.positions.length / 3), Math.floor(frame.colors.length / 3)) : 0;
           if (frame) {
-            mesh.count = writeInstancePositions(mesh.instanceMatrix.array as Float32Array, frame.positions, mesh.count, dim);
+            mesh.count = writeInstancePositions(mesh.instanceMatrix.array as Float32Array, frame.positions, mesh.count, dim, frame.scales);
             mesh.instanceColor!.array.set(frame.colors.subarray(0, mesh.count * 3));
             mesh.instanceMatrix.needsUpdate = true; mesh.instanceColor!.needsUpdate = true;
           }

@@ -21,6 +21,8 @@ const methods = (prefix: string, entries: Record<string, string>): Completion[] 
 export const PARTICLE_COMPLETIONS: Completion[] = [
   ...properties('p', ['x', 'y', 'z', 'vx', 'vy', 'vz', 'pos', 'vel', 'speed', 'mass', 'group', 'selected', 'id'], '只读粒子快照属性'),
   ...methods('p', {
+    setColor: '设置归一化或自动识别 RGB 颜色 (r, g, b)', setRgb: '设置 RGB 颜色 (r, g, b)',
+    setHsl: '设置 HSL 色相颜色 (h, s, l)', setScale: '设置显示倍率 (0.08..3)',
     addForce: '施加力 (fx, fy, fz = 0)', addForceVec: '施加向量力 (vec, scale = 1)',
     addAccel: '施加加速度 (ax, ay, az = 0)', addAccelVec: '施加向量加速度 (vec, scale = 1)',
     addVel: '叠加速度改变量 (vx, vy, vz = 0)',
@@ -29,12 +31,14 @@ export const PARTICLE_COMPLETIONS: Completion[] = [
     getMem: '读取持久槽位 (0..3)', setMem: '写入持久槽位 (slot, value)',
   }),
   ...methods('ctx', {
-    nearest: '查找最近 k 个邻居 (k, maxRadius = 120, mask = 15)', within: '查找半径内邻居 (radius, maxCount = 48, mask = 15)',
+    nearest: '查找最近 k 个邻居 (k, maxRadius = 120, mask = 255)', within: '查找半径内邻居 (radius, maxCount = 48, mask = 255)',
+    groupCenter: '指定分组质心 (groupId)',
     vec: '分配临时三维向量 (x, y, z = 0)', rand: '确定性随机数 [0, 1)',
   }),
-  ...properties('ctx', ['dt', 'time', 'tick', 'dim', 'count', 'bounds', 'G0', 'G1', 'G2', 'G3', 'ALL'], '全局环境只读属性'),
+  ...properties('ctx', ['dt', 'time', 'tick', 'dim', 'count', 'bounds', 'center', 'meanVel', 'gridPitch', 'G0', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'ALL'], '全局环境只读属性'),
   ...properties('nb', ['count'], '当前匹配邻居数'),
   ...methods('nb', {
+    mem: '读取邻居记忆 (i, slot = 0)',
     meanPos: '邻居位置均值 / 支持环面最小镜像', meanVel: '邻居速度均值',
     separationVec: '近距分离排斥向量 (comfortDist = 12)', dist: '邻居距离 (i)', group: '邻居分组编号 (i)',
     dirTo: '指向邻居的单位向量 (i)', id: '邻居粒子 ID (i)',

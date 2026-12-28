@@ -2,6 +2,7 @@ import { javascriptLanguage } from '@codemirror/lang-javascript';
 import { ParticleStore } from '../engine/particleStore';
 import { SpatialHashGrid } from '../engine/spatialGrid';
 import { VecPool } from '../engine/vecPool';
+import { DEFAULT_GROUPS } from '../engine/types';
 import type { RuleParamSpec, WorldConfig } from '../engine/types';
 import { ParticleCursor, RuleContext } from './types';
 import type { ExecutableRuleFn, ParamFn, RuleCompileResult, RuleCompilerPlugin } from './types';
@@ -107,12 +108,12 @@ export class JsRuleCompiler implements RuleCompilerPlugin {
       const cursor = new ParticleCursor(store, pool), ctx = new RuleContext(store, grid, pool);
       for (const dim of [2, 3] as const) {
         const config: WorldConfig = { dim, count: 2, seed: 42, bounds: Object.freeze({ halfW: 320, halfH: 220, halfD: 220 }),
-          boundary: 'wrap', dt: 1 / 60, damping: 0.04, maxSpeed: 180, initialSpeed: 0, cellSize: 45, colorMode: 'group' };
+          boundary: 'wrap', dt: 1 / 60, damping: 0.04, maxSpeed: 180, initialSpeed: 0, cellSize: 45, colorMode: 'group', groups: DEFAULT_GROUPS, spawnLayout: 'random', ticksPerSecond: 60 };
         for (const count of [1, 2]) {
           store.resetSeeded(count, 42, dim, config.bounds, 0);
           store.posX.set([0, 1]); store.posY.fill(0); store.posZ.fill(0); store.selected[0] = count === 2 ? 1 : 0;
           grid.build(store, 45, dim, 'wrap', config.bounds);
-          cursor.bind(0, dim); ctx.bind(0, config, 0, 0); pool.reset();
+          ctx.prepareGlobals(dim); cursor.bind(0, dim); ctx.bind(0, config, 0, 0); pool.reset();
           execute(cursor, ctx, collect);
         }
       }
