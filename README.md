@@ -1,46 +1,61 @@
 # 涌现分析器 / EMERGENCING
 
-## 项目简介与核心亮点
+[在线预览 / 猫窝匠实验室](https://sim.xn--mjrp95en9e.vip) | [GitHub 仓库 / Surge-Alloy/Emergencing](https://github.com/Surge-Alloy/Emergencing)
 
-Emergencing 是运行在浏览器中的 2D / 3D 粒子涌现分析器，用局部规则观察群体结构、迁徙与空间聚集
+Emergencing 是一款在浏览器中运行的 2D / 3D 粒子涌现分析器，你可以改变单个粒子与邻居的交互规则，观察鸟群如何转向、流体如何扩散，再用实时曲线比较群体行为
 
-- 基于 Vite / React / TypeScript / Three.js / CodeMirror 6 / Web Worker
-- 支持最多 65536 个粒子、多个同步规则、四种作用范围、1 到 8 个动态分组与规则栈顺序执行
-- 统一 Y 轴向上，2D 严格锁定 Z = 0，切换 3D 时以确定性微扰展开深度
-- 均匀空间哈希网格构建复杂度为 O(N)，双缓冲快照避免粒子遍历顺序偏差
-- 规则编辑、接口补全、Ctrl+Enter 应用、实时参数滑块无需重编译
-- 内置 14 套规则群，包含 6 套 JS 规则群与 8 套纯 DSL 规则群，可从经典鸟群、双遍 SPH 流体和康威生命游戏切换到混沌吸引子与声学驻波
-- 中文界面与中文说明，规则源码、注释、模板、API 标识符和参数键始终保持 7 位 ASCII
-- 本地自动保存配置与规则，存储不可用时仍可在当前会话运行
+- **选择实验**：内置 14 套预设，包含 6 套 JavaScript 规则群和 8 套纯 EmergenceDSL 规则群，最多支持 65536 个粒子
+- **控制变量**：将规则应用于全部粒子、指定分组、框选子集或 ID 区间，单独启停每条规则，用滑块实时调参
+- **比较结果**：跟踪速度对齐序参量、平均近邻数、平均速率和空间聚集指数，导出规则群以复现实验配置
+
+[快速开始](#快速开始) | [界面操作](#界面操作说明) | [指标解读](#四项实时涌现序参量) | [JS 手册](#javascript-规则编写手册) | [DSL 手册](#emergencedsl-专属向量规则语言手册) | [部署](#cloudflare-部署) | [目录结构](#目录结构)
 
 ## 快速开始
 
-### 环境要求
+### 在线体验
 
-- Node.js 20+ 与 npm
-- 支持 ES 模块和 WebGL 的浏览器，建议启用硬件加速
-- 安装或测试依赖如提示更高版本要求，请以锁定依赖的环境声明为准
+打开[在线预览](https://sim.xn--mjrp95en9e.vip)，推荐使用已开启硬件加速并支持 WebGL 的桌面浏览器
 
-在项目根目录依次运行
+1. 在顶栏的「预设方案」中选择「经典鸟群 Boids 三律」，观察鸟群的运动方向和速度对齐序参量曲线
+2. 在规则栈中停用「对齐」，点击 `[重置]`，用相同种子重新运行，比较相同步数下的曲线
+3. 重新启用「对齐」，切换到 `[3D]`，拖动视角观察鸟群在深度方向上的分布
+
+### 设备性能守护
+
+启动时若检测到移动设备、窄屏、软件渲染或较低的硬件配置，应用可能会暂停仿真并显示「设备性能提示」，列出可能导致卡顿或发热的原因
+
+- `[我完全信任我的设备!]`：继续运行，浏览器允许会话存储时，当前标签页刷新后不再提示
+- `[退出]`：从猫窝匠站内进入且有可返回的历史记录时返回上一页，否则前往猫窝匠项目页
+
+如果运行不流畅，先降低粒子数或切换到 `[2D]`，再逐步增加计算量
+
+### 本地运行
+
+- 开发工具：Node.js 20+ 和 npm
+- 运行完整测试时，请使用满足锁定版 `jsdom` 要求的 Node.js 版本：`^22.22.2 || ^24.15.0 || >=26.0.0`
 
 ```sh
+git clone https://github.com/Surge-Alloy/Emergencing.git
+cd Emergencing
 npm install
 npm run dev
 ```
 
-打开终端显示的本地地址，使用以下命令执行测试与生产构建
+打开终端显示的本地地址，工作区会自动保存在浏览器中，本地存储不可用时仍可在当前会话运行
+
+### 测试与构建
+
+在项目根目录运行以下命令，`npm test` 执行测试套件，`npm run build` 先用 TypeScript 检查类型，再由 Vite 将生产文件输出到 `dist/`
 
 ```sh
 npm test
 npm run build
 ```
 
-生产文件输出到 `dist/`，开发环境在页面与工作线程之间传输快照
-
 ## 计算后端与渲染
 
 - 顶栏可选自动 / WebGPU / CPU，实时状态显示实际执行后端，悬停查看原因
-- 选择纯 DSL 预设并将粒子数调到 65536，即可在支持的设备上观察 65,536 粒子的 WebGPU 加速效果，每个计算工作组处理 64 个粒子
+- 选择纯 DSL 预设后可逐步增加粒子数，观察实际计算后端和帧率变化，WebGPU 每个计算工作组处理 64 个粒子
 - 自动或 WebGPU 模式下，仅启用 DSL 规则且设备支持每阶段 10 个存储缓冲时，工作线程可用 WebGPU 计算
 - 启用 JS 规则、设备不可用或着色器编译失败时，整步切换 CPU，不混用两套粒子状态
 - 每条 DSL 规则最多 32 个参数，滑块只更新参数缓冲，不重编译管线
@@ -50,7 +65,7 @@ npm run build
   - 发光：HDR 等离子体着色器用两个三角形绘制一个粒子，顶点着色器让平面始终朝向相机，炽白高斯核心与柔和光晕采用加法混合，交叠的激波与细丝更亮
   - 实体：使用不透明球体并写入深度，前排粒子遮挡后排，康威生命游戏默认使用此样式以保持晶格清晰
 
-## 三套旗舰规则群
+## JavaScript 预设示例
 
 ### 经典鸟群 Boids 三律
 
@@ -173,12 +188,30 @@ npm run build
 
 `config` 允许只写需要覆盖的字段，导出时保存完整当前配置与参数值，`scope` 定义规则作用范围，`paramValues` 的键与规则源码均须为 ASCII
 
+## 四项实时涌现序参量
+
+每项显示最近 240 个不同仿真步的采样，暂停时不会重复采样，步数回退会清空历史
+
+| 指标 | 计算与解读 |
+| --- | --- |
+| 速度对齐序参量 `polarization` | 速度单位向量和的模除以粒子数，范围 0 到 1，越接近 1 表示运动方向越一致，静止粒子不贡献方向但计入总数 |
+| 平均近邻数 `avgNeighbors` | 探测半径内返回的邻居数量均值，不包含自身，统计全部邻居，不再截断为 64 个 |
+| 平均速率 `meanSpeed` | 所有粒子速率模长的均值，反映整体运动强度 |
+| 空间聚集指数 `clusterIndex` | 网格占据数方差除以均值，包含空网格，约 1 对应近似泊松分布，较大值表示更强聚集，并非独立团簇数量 |
+
+密度着色使用连续线性核加权和，平均近邻数仍使用精确整数计数
+
+速率与密度着色使用 128 桶直方图，将经验分位数与 5% 到 95% 线性量程混合，实现动态分位数色阶，顶部显示动态量程，极小与极大量程保持相对分布，只有数值完全相同的常量场映射到色带中点，选中粒子保持高亮
+
+当前近邻指标使用固定探测半径 60，空间聚集指数受网格尺寸影响，比较实验时应保持配置一致
 
 ## JavaScript 规则编写手册
 
-### 纯英文规则与同步执行模型
+### ASCII 源码与同步执行模型
 
 规则正文、代码注释、字符串、模板及 `param()` 参数键仅使用 7 位 ASCII，避免编辑时切换输入法，中文只用于界面名称和代码外的说明
+
+每步开始时，引擎用 O(N) 时间构建均匀空间哈希网格，并通过双缓冲隔离当前状态与下一步状态，避免粒子遍历顺序影响结果
 
 每条启用规则对匹配的粒子调用一次，输入 `p` / `ctx` 始终读取本步快照，运动规则的力、加速度与速度增量写入累加区，全部运动规则完成后统一积分并计算指标
 
@@ -330,65 +363,9 @@ p.setScale(0.6 + t);
 - JavaScript 规则有便捷隔离和循环预算，但不是针对恶意代码的安全边界，仅运行可信规则
 - Web Worker 不可用时使用主线程回退，不应运行不可信或无法终止的规则
 
-## 四项实时涌现序参量
+## EmergenceDSL 专属向量规则语言手册
 
-每项显示最近 240 个不同仿真步的采样，暂停时不会重复采样，步数回退会清空历史
-
-| 指标 | 计算与解读 |
-| --- | --- |
-| 速度对齐序参量 `polarization` | 速度单位向量和的模除以粒子数，范围 0 到 1，越接近 1 表示运动方向越一致，静止粒子不贡献方向但计入总数 |
-| 平均近邻数 `avgNeighbors` | 探测半径内返回的邻居数量均值，不包含自身，统计全部邻居，不再截断为 64 个 |
-| 平均速率 `meanSpeed` | 所有粒子速率模长的均值，反映整体运动强度 |
-| 空间聚集指数 `clusterIndex` | 网格占据数方差除以均值，包含空网格，约 1 对应近似泊松分布，较大值表示更强聚集，并非独立团簇数量 |
-
-密度着色使用连续线性核加权和，平均近邻数仍使用精确整数计数
-
-速率与密度着色使用 128 桶直方图，将经验分位数与 5% 到 95% 线性量程混合，实现动态分位数色阶，顶部显示动态量程，极小与极大量程保持相对分布，只有数值完全相同的常量场映射到色带中点，选中粒子保持高亮
-
-当前近邻指标使用固定探测半径 60，空间聚集指数受网格尺寸影响，比较实验时应保持配置一致
-
-## 目录结构
-
-```text
-src/
-  App.tsx
-  main.tsx
-  workspace.ts
-  components/
-  presets/
-    presets.ts
-    ruleGroupFile.ts
-    groups/
-      *.emergencing.json
-  rules/
-    types.ts
-    registry.ts
-    jsCompiler.ts
-    dslCompiler.ts
-  engine/
-    particleStore.ts
-    spatialGrid.ts
-    world.ts
-    metrics.ts
-    vecPool.ts
-  worker/
-    protocol.ts
-    sim.worker.ts
-    simClient.ts
-tests/
-index.html
-README.md
-```
-
-- `components/` 提供顶部控制栏、场域、规则工作台、代码编辑器与指标面板
-- `presets/groups/` 保存可独立导入的规则群 JSON，中文展示信息与纯 ASCII 规则正文共用导入导出协议
-- `workspace.ts` 校验并持久化工作区，中文名称和 ASCII 规则分别验证
-- `rules/` 提供语言无关编译协议、注册表、JavaScript / EmergenceDSL 编译与运行时 API
-- `engine/` 实现粒子存储、空间索引、同步双缓冲积分和指标统计
-- `worker/` 负责消息协议、后台演化、超时恢复与主线程回退
-- `tests/` 覆盖规则编译、坐标契约、空间查询、工作线程恢复、界面行为与中文排版合规
-
-## 第二阶段 / EmergenceDSL 编译器
+### 编译器与执行模型
 
 `RuleCompilerPlugin` 通过 `language: 'js' | 'dsl'` 区分编译器，`compile(source)` 返回可执行规则、`RuleParamSpec[]` 与诊断，运行函数统一使用 `p` / `ctx` / `param`
 
@@ -416,9 +393,6 @@ if nb.count > 0 {
 插件继续通过 `RuleCompilerPlugin` 与注册表的 `register()` 扩展，可复用仿真引擎、作用范围、参数热调、界面状态与工作线程协议，无需改写积分逻辑
 
 新增语言同样应保持 ASCII 源码约束，输出兼容的可执行函数与参数规格，并补充编译、错误定位、同步行为和 UI 测试
-
-
-## EmergenceDSL 专属向量规则语言手册
 
 ### 编辑体验与八套纯 DSL 规则群
 
@@ -508,7 +482,7 @@ if nb.count > 0 {
 | `half_w` / `half_h` / `half_d` | 边界半尺寸标量 |
 | `dt` / `time` / `tick` | 固定积分步长 / 累计仿真时间 / 当前步数 |
 | `dim` / `count` / `pitch` | 维度 / 粒子总数 / 网格格距 |
-| `G0` 到 `G7` / `ALL` | 分组位掩码 1 到 128 / 全部 255，可用 `G0 | G2` 组合 |
+| `G0` 到 `G7` / `ALL` | 分组位掩码 1 到 128 / 全部 255，可用 `G0 \| G2` 组合 |
 
 JS 与 DSL 使用同一个同步引擎，两种维度都为 Y 轴向上，2D 会锁定所有 Z 分量为 0，3D 激活完整体积
 
@@ -628,3 +602,69 @@ scale = 0.65 + 0.85 * pulse
 ```
 
 遇到编译错误时用 `[查看编译 JS]` 或 `[查看 WGSL]` 检查当前草稿，依据中文错误类别与行号修正，预览成功不代表草稿已经应用
+
+## Cloudflare 部署
+
+仅在需要发布站点时运行部署命令，本地开发和测试无需 Cloudflare 账号
+
+发布前请确认终端可调用支持 `cf deploy --prebuilt` 的 `cf` 命令，并已登录有权管理目标 Worker 和域名的 Cloudflare 账号
+
+> 当前脚本的目标是 Worker `emergencing-sim` 和域名 `sim.xn--mjrp95en9e.vip`，部署自己的副本前，请先在 `scripts/deploy-cf.mjs` 中将 `name` 和 `domains` 改为自己的配置
+
+```sh
+npm run deploy
+```
+
+该命令先执行 `npm run build`，构建成功后由 `scripts/deploy-cf.mjs` 将 `dist/` 复制到 `.cloudflare/output/v1/workers/default/assets/`，生成单页应用配置并调用 `cf deploy --prebuilt` 发布
+
+## 目录结构
+
+界面使用 React、Three.js 和 CodeMirror 6，仿真默认在 Web Worker 中运行，通过快照向界面传递粒子状态和指标
+
+```text
+scripts/
+  deploy-cf.mjs               Cloudflare 预构建资源打包与发布
+src/
+  main.tsx                    应用入口
+  App.tsx                     工作区与仿真控制
+  workspace.ts                工作区校验与持久化
+  format.ts                   数值格式化
+  styles.css                  界面样式
+  components/
+    TopBar.tsx                仿真控制与预设选择
+    ViewportCanvas.tsx        粒子渲染与视角交互
+    GroupPanel.tsx            粒子分组、颜色与占比
+    RuleWorkbench.tsx         规则栈、作用范围与实时参数
+    CodeEditor.tsx            规则编辑、语法高亮与补全
+    MetricsPanel.tsx          实时指标与历史曲线
+    DevicePerformanceGuard.tsx  设备检测与性能提示
+    ErrorBoundary.tsx         运行异常提示与组件重试
+  presets/
+    presets.ts                内置预设注册
+    ruleGroupFile.ts          规则群文件解析与校验
+    groups/
+      *.emergencing.json      可独立导入的规则群
+  rules/
+    types.ts                  规则编译接口
+    registry.ts               编译器注册表
+    jsCompiler.ts             JavaScript 规则编译
+    dslCompiler.ts            EmergenceDSL 解析与类型检查
+    wgslCodegen.ts            DSL 到 WGSL 的代码生成
+    wgslRuntime.ts            WGSL 规则运行时与共享声明
+  engine/
+    types.ts                  仿真数据类型
+    groups.ts                 分组与粒子数量分配
+    particleStore.ts          粒子状态存储
+    spatialGrid.ts            空间哈希与邻居查询
+    world.ts                  同步规则执行与积分
+    metrics.ts                涌现指标统计
+    vecPool.ts                临时向量池
+    webgpuEngine.ts           WebGPU 资源管理与计算调度
+    webgpuKernels.ts          网格构建、全局统计与积分着色器
+  worker/
+    protocol.ts               线程消息协议
+    sim.worker.ts             后台仿真
+    simClient.ts              通信、超时恢复与主线程回退
+tests/                        引擎、规则、界面与文案合规测试
+index.html                    页面入口
+```

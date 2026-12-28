@@ -38,7 +38,13 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
   const preset = presets.find(item => item.id === presetId) ?? PRESETS[0];
   const counts = [...new Set([600, 729, 1200, 1800, 3000, 4096, 5000, 8000, 16384, 32768, MAX_PARTICLES, config.count])].sort((a, b) => a - b);
   return <header className="top-bar">
-    <div className="brand"><h1>[涌现分析器]</h1><span>EMERGENCING // 2D / 3D 粒子规则实验台</span></div>
+    <div className="brand">
+      <div className="brand-row">
+        <h1>[涌现分析器]</h1>
+        <a className="brand-back" href="https://xn--mjrp95en9e.vip/projects">[← 返回猫窝匠]</a>
+      </div>
+      <span>EMERGENCING // 2D / 3D 粒子规则实验台</span>
+    </div>
     <div className="top-controls">
       <div className="control-row">
         <div className="button-group" aria-label="空间维度">{([2, 3] as const).map(dim =>

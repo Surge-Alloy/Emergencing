@@ -9,18 +9,26 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ViewportCanvas } from './components/ViewportCanvas';
 import { RuleWorkbench, NEW_RULE_CODE, NEW_COLOR_RULE_CODE } from './components/RuleWorkbench';
 import { MetricsPanel } from './components/MetricsPanel';
+import {
+  DevicePerformanceGuard,
+  HOME_PROJECTS_URL,
+  PERF_TRUST_STORAGE_KEY,
+  probeCurrentDevice,
+} from './components/DevicePerformanceGuard';
 import { defaultWorkspace, randomSubset, readWorkspace, WORKSPACE_KEY } from './workspace';
 
 export default function App() {
   const [initial] = useState(readWorkspace);
+  const [perfCheck, setPerfCheck] = useState(probeCurrentDevice);
   const [customPresets, setCustomPresets] = useState(initial.customPresets);
   const [presetId, setPresetId] = useState(initial.presetId);
   const [workspaceEpoch, setWorkspaceEpoch] = useState(0);
   const [state, setState] = useState<ReturnType<SimClient['getState']>>({
-    config: initial.config, rules: initial.rules, playing: true, snapshot: null, paramSpecs: {},
+    config: initial.config, rules: initial.rules, playing: !perfCheck.lowPerformance, snapshot: null, paramSpecs: {},
   });
   const [storageWarning, setStorageWarning] = useState('');
   const clientRef = useRef<SimClient | null>(null);
+  const startPausedRef = useRef(perfCheck.lowPerformance);
 
   useEffect(() => {
     let active = true;
@@ -28,7 +36,7 @@ export default function App() {
     clientRef.current = client;
     client.setRules(initial.rules);
     const unsubscribe = client.subscribe(next => { if (active) setState(next); });
-    client.setPlaying(true);
+    client.setPlaying(!startPausedRef.current);
     setState(client.getState());
     return () => { active = false; unsubscribe(); client.dispose(); clientRef.current = null; };
   }, [initial]);
@@ -103,7 +111,22 @@ export default function App() {
     finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 0); }
   };
 
+  const onTrustDevice = () => {
+    try { sessionStorage.setItem(PERF_TRUST_STORAGE_KEY, '1'); } catch { /* ignore */ }
+    setPerfCheck({ lowPerformance: false, reasons: [] });
+    run(client => client.setPlaying(true));
+  };
+  const onExitDevice = () => {
+    if (typeof window === 'undefined') return;
+    if (document.referrer && document.referrer.includes('xn--mjrp95en9e.vip') && window.history.length > 1) {
+      window.history.back();
+      return;
+    }
+    window.location.href = HOME_PROJECTS_URL;
+  };
+
   return <main className="laboratory">
+    {perfCheck.lowPerformance && <DevicePerformanceGuard reasons={perfCheck.reasons} onTrust={onTrustDevice} onExit={onExitDevice} />}
     <TopBar config={state.config} playing={state.playing} snapshot={state.snapshot} presetId={presetId} onConfig={onConfig}
       onTogglePlaying={() => run(client => client.togglePlaying())} onStep={() => run(client => client.stepOnce())}
       onReset={() => run(client => client.reset())} onPreset={onPreset} onResetDefault={resetDefault} customPresets={customPresets} onImport={onImport} onExport={onExport} />
