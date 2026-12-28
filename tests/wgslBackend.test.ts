@@ -217,6 +217,39 @@ function mockDevice() {
 }
 
 describe('WebGPU command stream', () => {
+  it('direct frames avoid particle staging maps and sample only 64-byte metrics every 8 frames', async () => {
+    const { device, map } = mockDevice();
+    const gpu = (await WebGpuAccelerator.tryCreate())!;
+    const w = new SimulationWorld({ count: 4, initialSpeed: 0 });
+    w.setRules([rule('mem[0] += 1')]);
+    for (let i = 0; i < 8; i++) expect(await gpu.encodeStepOnly(w)).toBe(true);
+    expect(map).toHaveBeenCalledTimes(1);
+    expect(map).toHaveBeenCalledWith(1, 0, 64);
+    expect(device.queue.submit).toHaveBeenCalledTimes(8);
+  });
+
+  it('caches direct render and compute bind groups across steady-state frames', async () => {
+    const { device } = mockDevice();
+    const gpu = (await WebGpuAccelerator.tryCreate())!;
+    const w = new SimulationWorld({ count: 4, initialSpeed: 0 });
+    w.setRules([rule('mem[0] += 1')]);
+    await gpu.encodeStepOnly(w);
+    device.createBindGroup.mockClear();
+    await gpu.encodeStepOnly(w);
+    expect(device.createBindGroup).not.toHaveBeenCalled();
+  });
+
+  it('syncs live GPU state on demand for a CPU backend switch', async () => {
+    const { map } = mockDevice();
+    const gpu = (await WebGpuAccelerator.tryCreate())!;
+    const w = new SimulationWorld({ count: 2, initialSpeed: 0 });
+    w.setRules([rule('mem[0] += 1')]);
+    await gpu.encodeStepOnly(w);
+    await gpu.syncToHost(w);
+    expect(map).toHaveBeenCalledWith(1, 0, 2 * 16 * 5);
+    expect(Number.isFinite(w.store.posX[0])).toBe(true);
+  });
+
   it('validates device limits, binds all resources, packs uniforms and commits mapped state once', async () => {
     const { adapter, device, buffers, dispatch, map, unmap } = mockDevice();
     adapter.limits.maxStorageBuffersPerShaderStage = 8;

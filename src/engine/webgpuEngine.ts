@@ -3,7 +3,7 @@ import { MAX_PARTICLES, type WorldConfig } from './types';
 import { MAX_CELLS } from './spatialGrid';
 import type { CompiledRule, SimulationWorld } from './world';
 import { clearGridShader, countGridShader, scanCellsLocalShader, scanBlocksPrefixShader, scanBlocksAddShader, scatterGridShader,
-  globalsStage1Shader, globalsStage2Shader, integrateShader } from './webgpuKernels';
+  globalsStage1Shader, globalsStage2Shader, integrateShader, encodeColorsShader, metricsProbeShader } from './webgpuKernels';
 
 const UNIFORM_BYTES = 384;
 const GLOBAL_OFFSET = 24 * 4;
@@ -50,6 +50,15 @@ export class WebGpuAccelerator {
   private readonly buffers: GPUBuffer[] = [];
   private readonly uniforms: GPUBuffer[] = [];
   private readonly staging: GPUBuffer;
+  private readonly metricsBuffer: GPUBuffer;
+  private readonly metricsStaging: [GPUBuffer, GPUBuffer];
+  private readonly renderVisuals: GPUBuffer;
+  private readonly colorUniform: GPUBuffer;
+  private readonly histBins: GPUBuffer;
+  private readonly cdf: GPUBuffer;
+  private readonly metricsCount: GPUBuffer;
+  private metricsMapping: [Promise<void> | undefined, Promise<void> | undefined] = [undefined, undefined];
+  private directFrame = 0;
   private readonly pos = new Float32Array(MAX_PARTICLES * 4);
   private readonly vel = new Float32Array(MAX_PARTICLES * 4);
   private readonly meta = new Uint32Array(MAX_PARTICLES);
@@ -64,6 +73,10 @@ export class WebGpuAccelerator {
   private integratePipeline!: GPUComputePipeline;
   private globalsStage1Pipeline!: GPUComputePipeline;
   private globalsStage2Pipeline!: GPUComputePipeline;
+  private encodeColorsPipeline?: GPUComputePipeline;
+  private colorBindGroup?: GPUBindGroup;
+  private metricsPipeline?: GPUComputePipeline;
+  private metricsBindGroup?: GPUBindGroup;
 
   private constructor(private readonly device: GPUDevice) {
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
@@ -79,7 +92,87 @@ export class WebGpuAccelerator {
     this.buffers[13] = device.createBuffer({ size: 256 * 4, usage });
     this.buffers[14] = device.createBuffer({ size: MAX_PARTICLES * 8, usage });
     this.buffers[15] = device.createBuffer({ size: 256 * 12 * 16, usage });
+    this.renderVisuals = device.createBuffer({ size: MAX_PARTICLES * 16, usage });
+    this.metricsBuffer = device.createBuffer({ size: 64, usage });
+    const metricUsage = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST;
+    this.metricsStaging = [device.createBuffer({ size: 64, usage: metricUsage }), device.createBuffer({ size: 64, usage: metricUsage })];
+    this.colorUniform = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.histBins = device.createBuffer({ size: 128 * 4, usage });
+    this.cdf = device.createBuffer({ size: 128 * 4, usage });
+    this.metricsCount = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.lost?.then(() => { this.lost = true; this.resident = undefined; this.pipelines.clear(); });
+  }
+
+  getDevice(): GPUDevice { return this.device; }
+  getRenderBuffers(): { posMass: GPUBuffer; renderVisuals: GPUBuffer } {
+    return { posMass: this.buffers[1], renderVisuals: this.renderVisuals };
+  }
+
+  /** The render path never maps particle buffers. Metrics are copied only at the requested cadence. */
+  async encodeStepOnly(world: SimulationWorld, onMetrics?: (values: Float32Array) => void, advanceTick = true): Promise<boolean> {
+    if (this.busy) return false;
+    const c = world.getConfig(), rules = world.compiledRules.filter(r => r.spec.enabled);
+    if (!c.count || world.hasEnabledJs || world.hasCompileFailure || !canRunOnGpu(c, rules)) return false;
+    this.busy = true;
+    try {
+      const pipelines: GPUComputePipeline[] = [];
+      for (const r of rules) {
+        const pipeline = await this.pipeline(r.transpiledWgsl!);
+        if (!pipeline) return false;
+        pipelines.push(pipeline);
+      }
+      world.grid.configure(c.cellSize, c.dim, c.boundary, c.bounds);
+      world.ctx.prepareGlobals(c.dim);
+      this.upload(world);
+      const encoder = this.device.createCommandEncoder();
+      this.encodeCompute(encoder, world, c, rules, pipelines, false);
+      await this.encodeColors(encoder, world, c);
+      await this.encodeMetrics(encoder, c);
+      const slot = this.directFrame % 2;
+      const shouldRead = (this.directFrame + 1) % 8 === 0;
+      if (shouldRead && !this.metricsMapping[slot]) {
+        encoder.copyBufferToBuffer(this.metricsBuffer, 0, this.metricsStaging[slot], 0, 64);
+      }
+      this.device.queue.submit([encoder.finish()]);
+      if (shouldRead && !this.metricsMapping[slot]) {
+        const staging = this.metricsStaging[slot];
+        const pending = staging.mapAsync(GPUMapMode.READ, 0, 64).then(() => {
+          const values = new Float32Array(staging.getMappedRange(0, 64).slice(0));
+          staging.unmap();
+          this.metricsMapping[slot] = undefined;
+          onMetrics?.(values);
+        }).catch(() => { this.metricsMapping[slot] = undefined; });
+        this.metricsMapping[slot] = pending;
+      }
+      this.directFrame++;
+      this.resident = world;
+      this.revision = world.hostRevision;
+      if (advanceTick) { world.tick++; world.time += c.dt; }
+      return true;
+    } finally { this.busy = false; }
+  }
+  async stepDirect(world: SimulationWorld, onMetrics?: (values: Float32Array) => void): Promise<boolean> {
+    return this.encodeStepOnly(world, onMetrics);
+  }
+
+  /** Transfers the live GPU state to the host only for selection, export, or backend switches. */
+  async syncToHost(world: SimulationWorld): Promise<void> {
+    if (!this.resident) return;
+    const size = world.getConfig().count * 16;
+    const encoder = this.device.createCommandEncoder();
+    [1, 2, 3, 10].forEach((binding, i) => encoder.copyBufferToBuffer(this.buffers[binding], 0, this.staging, size * i, size));
+    encoder.copyBufferToBuffer(this.renderVisuals, 0, this.staging, size * 4, size);
+    this.device.queue.submit([encoder.finish()]);
+    await this.staging.mapAsync(GPUMapMode.READ, 0, size * 5);
+    try {
+      const data = new Float32Array(this.staging.getMappedRange(0, size * 5).slice(0));
+      const tick = world.tick, time = world.time;
+      world.commitGpuFrame(data, true);
+      world.tick = tick;
+      world.time = time;
+      this.revision = world.hostRevision;
+      this.resident = world;
+    } finally { this.staging.unmap(); }
   }
 
   static async tryCreate(): Promise<WebGpuAccelerator | null> {
@@ -172,8 +265,7 @@ export class WebGpuAccelerator {
     pass.end();
   }
 
-  private encode(world: SimulationWorld, c: WorldConfig, rules: CompiledRule[], pipelines: GPUComputePipeline[]): number {
-    const encoder = this.device.createCommandEncoder();
+  private encodeCompute(encoder: GPUCommandEncoder, world: SimulationWorld, c: WorldConfig, rules: CompiledRule[], pipelines: GPUComputePipeline[], preserveVisuals = false): void {
     const { nx, ny, nz } = world.grid;
     const size = c.count * 16;
     const base = this.uniform(0, packUniforms(world, c));
@@ -196,8 +288,7 @@ export class WebGpuAccelerator {
     this.dispatch(encoder, this.integratePipeline, base, [1, 2, 8, 9], c.count);
     const color = rules.findIndex(r => r.spec.kind === 'color');
     if (color !== -1) {
-      // Preserve motion colors so paused edits can re-evaluate only display rules
-      encoder.copyBufferToBuffer(this.buffers[10], 0, this.staging, 4 * size, size);
+      if (preserveVisuals) encoder.copyBufferToBuffer(this.buffers[10], 0, this.staging, 4 * size, size);
       grid(uniforms[color], true);
       this.dispatch(encoder, this.globalsStage1Pipeline, base, [1, 2, 5, 15], c.count, 256);
       this.dispatch(encoder, this.globalsStage2Pipeline, base, [6, 11, 15], 256, 256);
@@ -207,11 +298,52 @@ export class WebGpuAccelerator {
         this.dispatch(encoder, pipelines[i], uniforms[i], RULE_BINDINGS, c.count);
       }
     }
+  }
+
+  private async encodeColors(encoder: GPUCommandEncoder, world: SimulationWorld, c: WorldConfig): Promise<void> {
+    if (!this.encodeColorsPipeline) this.encodeColorsPipeline = await this.compile(encodeColorsShader);
+    const mode = c.colorMode === 'speed' ? 1 : c.colorMode === 'density' ? 2 : c.colorMode === 'rule' ? 3 : 0;
+    const bytes = new ArrayBuffer(256);
+    const uint = new Uint32Array(bytes), f = new Float32Array(bytes);
+    uint[0] = mode; uint[1] = c.count; f[2] = 0; f[3] = 1; f[4] = 0; f[5] = 1;
+    const colors = c.groups.slice(0, 8);
+    for (let i = 0; i < 8; i++) {
+      const hex = colors[i]?.color ?? '#ffffff';
+      const n = Number.parseInt(hex.slice(1), 16) || 0xffffff;
+      f[6 + i * 4] = ((n >> 16) & 255) / 255; f[7 + i * 4] = ((n >> 8) & 255) / 255; f[8 + i * 4] = (n & 255) / 255; f[9 + i * 4] = 1;
+    }
+    this.device.queue.writeBuffer(this.colorUniform, 0, bytes);
+    const group = this.colorBindGroup ??= this.device.createBindGroup({ layout: this.encodeColorsPipeline.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: this.colorUniform } }, { binding: 1, resource: { buffer: this.buffers[1] } },
+      { binding: 2, resource: { buffer: this.buffers[2] } }, { binding: 5, resource: { buffer: this.buffers[5] } },
+      { binding: 10, resource: { buffer: this.buffers[10] } }, { binding: 17, resource: { buffer: this.renderVisuals } },
+    ] });
+    const pass = encoder.beginComputePass(); pass.setPipeline(this.encodeColorsPipeline); pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(Math.ceil(c.count / 64)); pass.end();
+  }
+
+  private async encodeMetrics(encoder: GPUCommandEncoder, c: WorldConfig): Promise<void> {
+    if (!this.metricsPipeline) this.metricsPipeline = await this.compile(metricsProbeShader);
+    const count = new Uint32Array(4); count[0] = c.count; this.device.queue.writeBuffer(this.metricsCount, 0, count);
+    this.device.queue.writeBuffer(this.histBins, 0, new Uint32Array(128));
+    const group = this.metricsBindGroup ??= this.device.createBindGroup({ layout: this.metricsPipeline.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: this.buffers[1] } }, { binding: 1, resource: { buffer: this.buffers[2] } },
+      { binding: 2, resource: { buffer: this.buffers[6] } }, { binding: 3, resource: { buffer: this.histBins } },
+      { binding: 4, resource: { buffer: this.cdf } }, { binding: 5, resource: { buffer: this.metricsBuffer } },
+      { binding: 6, resource: { buffer: this.metricsCount } },
+    ] });
+    const pass = encoder.beginComputePass(); pass.setPipeline(this.metricsPipeline); pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(Math.ceil(c.count / 128)); pass.end();
+  }
+
+  private encode(world: SimulationWorld, c: WorldConfig, rules: CompiledRule[], pipelines: GPUComputePipeline[]): number {
+    const encoder = this.device.createCommandEncoder();
+    this.encodeCompute(encoder, world, c, rules, pipelines, true);
     [1, 2, 3, 10].forEach((binding, i) => {
-      encoder.copyBufferToBuffer(this.buffers[binding], 0, this.staging, size * i, size);
+      encoder.copyBufferToBuffer(this.buffers[binding], 0, this.staging, c.count * 16 * i, c.count * 16);
     });
     this.device.queue.submit([encoder.finish()]);
-    return size * (color === -1 ? 4 : 5);
+    return c.count * 16 * (rules.some(r => r.spec.kind === 'color') ? 5 : 4);
   }
 
   async stepAndSync(world: SimulationWorld): Promise<boolean> {

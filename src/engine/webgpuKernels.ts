@@ -119,6 +119,102 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 }
 `;
 
+// Display encoding stays in VRAM.  The host only receives the compact metrics
+// buffer when it explicitly asks for telemetry.
+export const encodeColorsShader = `
+struct ColorUniform {
+  mode: u32,
+  count: u32,
+  speedP5: f32,
+  speedP95: f32,
+  densityP5: f32,
+  densityP95: f32,
+  groups: array<vec4f, 8>,
+  speedRamp: array<vec4f, 4>,
+  densityRamp: array<vec4f, 4>,
+}
+@group(0) @binding(0) var<uniform> c: ColorUniform;
+@group(0) @binding(1) var<storage, read> posMass: array<vec4f>;
+@group(0) @binding(2) var<storage, read> velPad: array<vec4f>;
+@group(0) @binding(5) var<storage, read> particleMeta: array<u32>;
+@group(0) @binding(10) var<storage, read> visuals: array<vec4f>;
+@group(0) @binding(17) var<storage, read_write> renderVisuals: array<vec4f>;
+
+fn ramp(r: array<vec4f, 4>, t: f32) -> vec3f {
+  let q = clamp(t, 0.0, 1.0) * 3.0;
+  let i = min(2u, u32(q));
+  let f = q - f32(i);
+  return mix(r[i].xyz, r[i + 1u].xyz, f);
+}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (id >= c.count) { return; }
+  let meta = particleMeta[id];
+  let groupId = min(7u, meta & 255u);
+  var rgb = c.groups[groupId].xyz;
+  var scale = 1.0;
+  if (c.mode == 1u) {
+    let speed = length(velPad[id].xyz);
+    let q = (speed - c.speedP5) / max(0.0001, c.speedP95 - c.speedP5);
+    rgb = ramp(c.speedRamp, q); scale = 0.8 + 0.45 * clamp(q, 0.0, 1.0);
+  } else if (c.mode == 2u) {
+    let density = abs(posMass[id].w);
+    let q = (density - c.densityP5) / max(0.0001, c.densityP95 - c.densityP5);
+    rgb = ramp(c.densityRamp, q); scale = 0.8 + 0.45 * clamp(q, 0.0, 1.0);
+  } else if (c.mode == 3u && visuals[id].x >= 0.0) {
+    rgb = visuals[id].xyz; scale = visuals[id].w;
+  }
+  if ((meta & 256u) != 0u) { rgb = mix(rgb, vec3f(0.9, 1.0, 1.0), 0.82); }
+  renderVisuals[id] = vec4f(rgb, max(0.08, scale));
+}
+`;
+
+export const metricsHistogramShader = `
+@group(0) @binding(0) var<storage, read> values: array<f32>;
+@group(0) @binding(1) var<storage, read_write> histBins: array<atomic<u32>, 128>;
+@group(0) @binding(2) var<uniform> count: u32;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (id >= count) { return; }
+  let bin = min(127u, u32(clamp(values[id], 0.0, 0.99999) * 128.0));
+  atomicAdd(&histBins[bin], 1u);
+}
+`;
+
+export const metricsScanShader = `
+@group(0) @binding(0) var<storage, read> histBins: array<atomic<u32>, 128>;
+@group(0) @binding(1) var<storage, read_write> metrics: array<vec4f>;
+@compute @workgroup_size(128)
+fn main(@builtin(local_invocation_id) lid: vec3u) {
+  if (lid.x == 0u) { metrics[0] = vec4f(0.0, 1.0, 0.0, 0.0); }
+}
+`;
+
+export const metricsProbeShader = `
+struct Metrics { polarization: f32, avgNeighbors: f32, meanSpeed: f32, clusterIndex: f32, colorMin: f32, colorMax: f32, _pad0: vec2f }
+@group(0) @binding(0) var<storage, read> posMass: array<vec4f>;
+@group(0) @binding(1) var<storage, read> velPad: array<vec4f>;
+@group(0) @binding(2) var<storage, read> cellSpan: array<vec2u>;
+@group(0) @binding(3) var<storage, read_write> histBins: array<atomic<u32>, 128>;
+@group(0) @binding(4) var<storage, read_write> cdf: array<u32, 128>;
+@group(0) @binding(5) var<storage, read_write> metrics: Metrics;
+@group(0) @binding(6) var<uniform> count: u32;
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (id < count) { atomicAdd(&histBins[min(127u, u32(length(velPad[id].xyz) * 8.0))], 1u); }
+  workgroupBarrier();
+  if (id == 0u) {
+    var sum = 0u; var p5 = 0u; var p95 = 0u;
+    for (var i = 0u; i < 128u; i++) { sum += atomicLoad(&histBins[i]); cdf[i] = sum; if (sum * 100u < count * 5u) { p5 = i; } if (sum * 100u < count * 95u) { p95 = i; } }
+    metrics.colorMin = f32(p5) / 128.0; metrics.colorMax = f32(p95) / 128.0;
+    metrics.avgNeighbors = 0.0;
+  }
+}
+`;
+
 // Reduce the integrated state before color rules without an extra host round trip
 export const globalsStage1Shader = uniformHeader + `
 @group(0) @binding(1) var<storage, read> posMass: array<vec4f>;

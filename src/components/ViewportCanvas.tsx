@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { MAX_PARTICLES, type Dimension, type FrameSnapshot, type RenderStyle, type WorldBounds } from '../engine/types';
 import { findParticlesInScreenRect } from '../worker/simClient';
+import type { WebGpuAccelerator } from '../engine/webgpuEngine';
+import { WebGpuCanvasRenderer } from '../engine/webgpuRenderer';
 
 export interface ViewportCanvasProps {
   snapshot: FrameSnapshot | null;
@@ -12,6 +14,9 @@ export interface ViewportCanvasProps {
   bounds: WorldBounds;
   onBoxSelect: (ids: number[], additive: boolean) => void;
   onClearSelection?: () => void;
+  accelerator?: WebGpuAccelerator | null;
+  onBoxSelectRect?: (rect: { minX: number; minY: number; maxX: number; maxY: number },
+    project: (x: number, y: number, z: number) => { sx: number; sy: number; visible: boolean }, additive: boolean) => Promise<number[]>;
 }
 
 const overlayStyle: CSSProperties = {
@@ -80,7 +85,7 @@ export function writeInstancePositions(matrixArray: Float32Array, positions: Flo
   return activeCount;
 }
 
-export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, onBoxSelect, onClearSelection }: ViewportCanvasProps) {
+export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, onBoxSelect, onClearSelection, accelerator, onBoxSelectRect }: ViewportCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const marqueeRef = useRef<HTMLDivElement>(null);
   const latest = useRef({ snapshot, onBoxSelect, onClearSelection });
@@ -95,6 +100,53 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
     if (!container || !marquee) return;
     let renderer: THREE.WebGLRenderer;
     setError(null);
+    if (accelerator) {
+      try {
+        const canvas = document.createElement('canvas');
+        Object.assign(canvas.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', touchAction: 'none' });
+        container.prepend(canvas);
+        const nativeRenderer = new WebGpuCanvasRenderer(canvas, accelerator, dim, renderStyle, bounds);
+        const orthographic = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
+        const perspective = new THREE.PerspectiveCamera(48, 1, 0.1, 10000);
+        const camera = dim === 2 ? orthographic : perspective;
+        camera.up.set(0, 1, 0);
+        const controls = dim === 3 ? new OrbitControls(perspective, canvas) : null;
+        if (controls) { controls.enableDamping = true; controls.dampingFactor = 0.08; }
+        let width = 1, height = 1;
+        const fit = (): void => {
+          const radius = Math.hypot(halfW, halfH, halfD);
+          if (dim === 2) { orthographic.left = -halfW * 1.12; orthographic.right = halfW * 1.12; orthographic.top = halfH * 1.12; orthographic.bottom = -halfH * 1.12; orthographic.position.set(0, 0, 1000); orthographic.lookAt(0, 0, 0); orthographic.updateProjectionMatrix(); }
+          else { perspective.position.set(0.8, 0.6, 1).normalize().multiplyScalar(radius * 2.4); perspective.lookAt(0, 0, 0); perspective.updateProjectionMatrix(); controls?.target.set(0, 0, 0); controls?.update(); }
+          camera.updateMatrixWorld();
+        };
+        resetCameraRef.current = fit;
+        let nativeFrame = 0, activeNative = true;
+        const resizeNative = (): void => {
+          const rect = container.getBoundingClientRect();
+          width = Math.max(1, rect.width); height = Math.max(1, rect.height);
+          nativeRenderer.resize(rect.width, rect.height, Math.min(window.devicePixelRatio || 1, 2));
+          perspective.aspect = width / height; perspective.updateProjectionMatrix(); fit();
+        };
+        resizeNative();
+        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resizeNative) : null;
+        observer?.observe(container);
+        const drawNative = (): void => {
+          if (!activeNative) return;
+          controls?.update(); camera.updateMatrixWorld();
+          nativeRenderer.setCamera({ viewMatrix: new Float32Array(camera.matrixWorldInverse.elements), projectionMatrix: new Float32Array(camera.projectionMatrix.elements), dim, renderStyle });
+          nativeRenderer.render(latest.current.snapshot?.count ?? 0);
+          nativeFrame = requestAnimationFrame(drawNative);
+        };
+        let drag: { x: number; y: number } | null = null;
+        const point = (event: PointerEvent) => { const rect = canvas.getBoundingClientRect(); return { x: event.clientX - rect.left, y: event.clientY - rect.top }; };
+        const down = (event: PointerEvent): void => { if (event.button === 0 && event.shiftKey) { drag = point(event); canvas.setPointerCapture(event.pointerId); marquee && (marquee.style.display = 'block'); event.preventDefault(); } };
+        const move = (event: PointerEvent): void => { if (!drag) return; const p = point(event); Object.assign(marquee.style, { left: `${Math.min(drag.x, p.x)}px`, top: `${Math.min(drag.y, p.y)}px`, width: `${Math.abs(p.x - drag.x)}px`, height: `${Math.abs(p.y - drag.y)}px` }); };
+        const up = (event: PointerEvent): void => { if (!drag) return; const start = drag; const end = point(event); drag = null; marquee && (marquee.style.display = 'none'); const project = (x: number, y: number, z: number) => { const v = new THREE.Vector3(x, y, z).project(camera); return { sx: (v.x + 1) * width / 2, sy: (1 - v.y) * height / 2, visible: v.z >= -1 && v.z <= 1 }; }; void onBoxSelectRect?.({ minX: start.x, minY: start.y, maxX: end.x, maxY: end.y }, project, event.ctrlKey || event.metaKey); };
+        canvas.addEventListener('pointerdown', down, true); canvas.addEventListener('pointermove', move, true); canvas.addEventListener('pointerup', up, true);
+        void nativeRenderer.ready.then(drawNative).catch(() => setError('[WebGPU 渲染异常] 画面更新已中止'));
+        return () => { activeNative = false; cancelAnimationFrame(nativeFrame); observer?.disconnect(); controls?.dispose(); canvas.removeEventListener('pointerdown', down, true); canvas.removeEventListener('pointermove', move, true); canvas.removeEventListener('pointerup', up, true); nativeRenderer.dispose(); canvas.remove(); };
+      } catch { setError('[WebGPU 渲染异常] 画面更新已中止'); }
+    }
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     } catch {

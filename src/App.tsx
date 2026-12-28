@@ -24,7 +24,7 @@ export default function App() {
   const [presetId, setPresetId] = useState(initial.presetId);
   const [workspaceEpoch, setWorkspaceEpoch] = useState(0);
   const [state, setState] = useState<ReturnType<SimClient['getState']>>({
-    config: initial.config, rules: initial.rules, playing: !perfCheck.lowPerformance, snapshot: null, paramSpecs: {},
+    config: initial.config, rules: initial.rules, playing: !perfCheck.lowPerformance, snapshot: null, paramSpecs: {}, gpu: null,
   });
   const [storageWarning, setStorageWarning] = useState('');
   const clientRef = useRef<SimClient | null>(null);
@@ -136,6 +136,8 @@ export default function App() {
           <span className="muted">同步双缓冲规则引擎</span></div>
         {storageWarning && <div className="storage-warning" role="status">{storageWarning}</div>}
         <div className="viewport-content"><ErrorBoundary label="视口"><ViewportCanvas renderStyle={state.config.renderStyle} snapshot={state.snapshot} dim={state.config.dim} bounds={state.config.bounds}
+          accelerator={clientRef.current?.getGpuAccelerator()}
+          onBoxSelectRect={(rect, project, additive) => clientRef.current?.selectParticlesInRect(rect, project, additive) ?? Promise.resolve([])}
           onBoxSelect={(ids, additive) => run(client => client.selectParticles(ids, additive))}
           onClearSelection={() => run(client => client.clearSelection())} /></ErrorBoundary></div>
       </div>
