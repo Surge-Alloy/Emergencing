@@ -101,7 +101,6 @@ describe('compiler diagnostics and preset smoke tests', () => {
   });
   for (const dim of [2, 3] as const) {
     it.each(PRESETS)(`runs $id for 20 finite steps in ${dim}D`, preset => {
-      expect(PRESETS).toHaveLength(9);
       for (const r of preset.rules) {
         expect(r.code).toMatch(/^[\x00-\x7F]+$/);
         expect(r.id).toMatch(/^[\x00-\x7F]+$/);
@@ -113,11 +112,17 @@ describe('compiler diagnostics and preset smoke tests', () => {
       w.setRules(preset.rules); w.step(20);
       const frame = w.buildSnapshot();
       expect(frame.tick).toBe(20); expect(frame.diagnostics).toEqual({});
+      for (const values of [w.store.velX, w.store.velY, w.store.velZ]) {
+        expect(values.subarray(0, frame.count).every(Number.isFinite)).toBe(true);
+      }
+      expect(w.store.mem.subarray(0, frame.count * 4).every(Number.isFinite)).toBe(true);
       expect(Array.from(frame.positions).every(Number.isFinite)).toBe(true);
       expect(Object.values(frame.metrics).every(Number.isFinite)).toBe(true);
       expect(Array.from(frame.colors).every(v => v >= 0 && v <= 1)).toBe(true);
       expect(frame.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
-      if (dim === 2) for (let i = 0; i < w.store.count; i++) expect(w.store.posZ[i]).toBe(0);
+      if (dim === 2) for (const values of [w.store.posZ, w.store.velZ, w.store.accZ]) {
+        expect(values.subarray(0, frame.count).every(v => v === 0)).toBe(true);
+      }
     });
   }
 });

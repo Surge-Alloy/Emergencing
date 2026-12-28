@@ -87,10 +87,20 @@ describe('dual DSL emission', () => {
     expect(compiler.compile(params + '\nparam extra = 0')).toMatchObject({ ok: false, errorLine: 33 });
     expect(compiler.compile("let a=param('key',1); let b=param('key',1)").params).toHaveLength(1);
   });
-  it('compiles all three pure DSL presets', () => {
+  it('emits both targets for every rule in all eight pure DSL presets', () => {
     const presets = PRESETS.filter(p => p.rules.every(r => r.language === 'dsl'));
-    expect(presets).toHaveLength(3);
-    for (const preset of presets) for (const r of preset.rules) checkModule(r.code);
+    expect(presets).toHaveLength(8);
+    for (const preset of presets) for (const r of preset.rules) {
+      const shader = checkModule(r.code);
+      const main = shader.slice(shader.indexOf('@compute'));
+      expect(main).toContain('fn main(@builtin(global_invocation_id)');
+      if (r.kind === 'color') {
+        expect(main).toContain('apply_color(');
+        expect(main).toContain('dsl_set_scale(');
+      } else {
+        expect(main).toMatch(/(?:within|nearest)\(&/);
+      }
+    }
   });
 });
 

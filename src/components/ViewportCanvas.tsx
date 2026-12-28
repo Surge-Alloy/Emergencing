@@ -18,6 +18,43 @@ const overlayStyle: CSSProperties = {
   position: 'absolute', zIndex: 1, font: '11px monospace', color: '#94a3b8',
 };
 
+function createGlowMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vColor;
+      void main() {
+        vec3 center = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
+        float s = length(instanceMatrix[0].xyz);
+        vec4 mvCenter = viewMatrix * vec4(center, 1.0);
+        mvCenter.xy += position.xy * s;
+        gl_Position = projectionMatrix * mvCenter;
+        vUv = uv;
+        #ifdef USE_INSTANCING_COLOR
+          vColor = instanceColor;
+        #else
+          vColor = vec3(1.0);
+        #endif
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      varying vec3 vColor;
+      void main() {
+        float r = length(vUv - vec2(0.5)) * 2.0;
+        if (r > 1.0) discard;
+        float core = exp(-r * r * 11.0);
+        float halo = pow(1.0 - r, 2.3) * 0.52;
+        vec3 col = vColor * (halo + core * 1.35) + vec3(core * 0.42);
+        gl_FragColor = vec4(col, clamp(core + halo, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
 export function writeInstancePositions(matrixArray: Float32Array, positions: Float32Array, count: number, dim: Dimension, scales?: Float32Array): number {
   const activeCount = Math.min(Math.max(0, Math.floor(count)), Math.floor(matrixArray.length / 16), Math.floor(positions.length / 3));
   for (let id = 0; id < activeCount; id++) {
@@ -157,17 +194,10 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
       addLines(grid, 0x33465e, 0.3);
     }
     const capacity = MAX_PARTICLES;
-    const geometry = new THREE.SphereGeometry(2.6, 10, 8);
     const glow = renderStyle === 'glow';
-    const material = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: glow, depthWrite: !glow,
-      blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending });
+    const geometry = glow ? new THREE.PlaneGeometry(8.6, 8.6) : new THREE.SphereGeometry(2.6, 10, 8);
+    const material = glow ? createGlowMaterial() : new THREE.MeshBasicMaterial({ color: 0xffffff });
     const mesh = new THREE.InstancedMesh(geometry, material, capacity);
-    const matrix = mesh.instanceMatrix.array as Float32Array;
-    matrix.fill(0);
-    for (let id = 0; id < capacity; id++) {
-      const offset = id * 16;
-      matrix[offset] = 1; matrix[offset + 5] = 1; matrix[offset + 10] = 1; matrix[offset + 15] = 1;
-    }
     mesh.count = 0;
     mesh.frustumCulled = false;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);

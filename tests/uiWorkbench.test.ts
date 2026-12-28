@@ -19,7 +19,7 @@ import { API_EXAMPLES, DSL_API_EXAMPLES, GROUP_COLORS, NEW_RULE_CODE, NEW_COLOR_
 import { SampleHistory, MetricsPanel } from '../src/components/MetricsPanel';
 import { RuleWorkbench } from '../src/components/RuleWorkbench';
 import { defaultWorkspace, parseWorkspace, randomSubset, readWorkspace, sanitizeRuleName, WORKSPACE_KEY } from '../src/workspace';
-import type { RuleLanguage, RuleSpec } from '../src/engine/types';
+import { MAX_PARTICLES, type RuleLanguage, type RuleSpec } from '../src/engine/types';
 import { DslRuleCompiler } from '../src/rules/dslCompiler';
 import { JsRuleCompiler } from '../src/rules/jsCompiler';
 import { PRESETS } from '../src/presets/presets';
@@ -285,6 +285,7 @@ describe('server-renderable UI shell', () => {
     }));
     for (const text of ['[涌现分析器]', 'EMERGENCING // 2D / 3D 粒子规则实验台',
       'aria-label="空间维度"', 'aria-label="仿真控制"', 'aria-label="粒子数量"', 'aria-label="边界模式"',
+      '<select aria-label="计算后端"', '<select aria-label="渲染样式"',
       'aria-label="着色模式"', 'aria-label="预设方案"', '[单步]', '[重置]', '[环面穿越]', '[弹性边界]',
       '[按分组]', '[按速率]', '[按密度]', '[恢复默认]', '步数 7 | 粒子 4 | 60 FPS | 已选 2', playing ? '[暂停]' : '[运行]']) {
       expect(html).toContain(text);
@@ -497,6 +498,63 @@ describe('visible runtime fault recovery', () => {
 });
 
 describe('headless StrictMode canvas lifecycle', () => {
+  it('renders the last instance and releases each mesh when switching from glow to solid', async () => {
+    const { window, container } = faultTestDom();
+    const root = createRoot(container);
+    let frame: FrameRequestCallback;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frame = callback; return 1; });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    const render = vi.fn((_scene: THREE.Scene) => {});
+    vi.mocked(THREE.WebGLRenderer).mockImplementation(function () {
+      return { domElement: document.createElement('canvas'), setPixelRatio: vi.fn(), setSize: vi.fn(),
+        setClearColor: vi.fn(), render, dispose: vi.fn(), forceContextLoss: vi.fn() } as unknown as THREE.WebGLRenderer;
+    });
+    const world = new SimulationWorld({ count: 1, dim: 3 });
+    const snapshot = { ...world.buildSnapshot(), count: MAX_PARTICLES, positions: new Float32Array(MAX_PARTICLES * 3),
+      colors: new Float32Array(MAX_PARTICLES * 3), scales: new Float32Array(MAX_PARTICLES).fill(1) };
+    snapshot.positions.set([4, 5, -6], (MAX_PARTICLES - 1) * 3);
+    snapshot.colors.set([1, 0.5, 0], (MAX_PARTICLES - 1) * 3);
+    snapshot.scales[MAX_PARTICLES - 1] = 1.5;
+    const draw = async (renderStyle: 'glow' | 'solid') => {
+      await act(() => root.render(createElement(StrictMode, null, createElement(ViewportCanvas,
+        { snapshot, renderStyle, dim: 3, bounds: world.getConfig().bounds, onBoxSelect: vi.fn() }))));
+      await act(() => frame(0));
+      expect(container.querySelectorAll('canvas')).toHaveLength(1);
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      const scene = render.mock.lastCall![0];
+      const mesh = scene.children.find(child => child instanceof THREE.InstancedMesh) as THREE.InstancedMesh;
+      expect(mesh.count).toBe(MAX_PARTICLES);
+      expect(mesh.instanceMatrix.count).toBe(MAX_PARTICLES);
+      expect(mesh.instanceMatrix.getX(MAX_PARTICLES - 1)).toBe(1.5);
+      expect(Array.from(mesh.instanceMatrix.array.slice(-4))).toEqual([4, 5, -6, 1]);
+      expect(Array.from(mesh.instanceColor!.array.slice(-3))).toEqual([1, 0.5, 0]);
+      return mesh;
+    };
+    try {
+      const glow = await draw('glow');
+      expect(glow.geometry).toBeInstanceOf(THREE.PlaneGeometry);
+      expect(glow.geometry).toMatchObject({ parameters: { width: 8.6, height: 8.6 } });
+      expect(glow.geometry.index!.count).toBe(6);
+      expect(glow.material).toBeInstanceOf(THREE.ShaderMaterial);
+      const shader = glow.material as THREE.ShaderMaterial;
+      expect(shader).toMatchObject({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+      expect(shader.vertexShader).toContain('mvCenter.xy += position.xy * s');
+      expect(shader.vertexShader).toContain('vColor = instanceColor');
+      expect(shader.fragmentShader).toContain('exp(-r * r * 11.0)');
+      expect(shader.fragmentShader).toContain('pow(1.0 - r, 2.3)');
+      const disposeGeometry = vi.spyOn(glow.geometry, 'dispose');
+      const disposeShader = vi.spyOn(shader, 'dispose');
+      const solid = await draw('solid');
+      expect(disposeGeometry).toHaveBeenCalledOnce();
+      expect(disposeShader).toHaveBeenCalledOnce();
+      expect(solid.geometry).toBeInstanceOf(THREE.SphereGeometry);
+      expect(solid.geometry).toMatchObject({ parameters: { radius: 2.6, widthSegments: 10, heightSegments: 8 } });
+      expect(solid.material).toBeInstanceOf(THREE.MeshBasicMaterial);
+      expect(solid.material).toMatchObject({ transparent: false, depthWrite: true, blending: THREE.NormalBlending });
+    } finally { await act(() => root.unmount()); window.close(); }
+    expect(container.querySelector('canvas')).toBeNull();
+  });
+
   it.each(['missing', 'throwing'] as const)('keeps metrics mounted with a %s 2D context and no ResizeObserver', async mode => {
     const { window, container } = faultTestDom();
     vi.stubGlobal('ResizeObserver', undefined);
@@ -720,6 +778,45 @@ describe('EmergenceDSL editor experience', () => {
 });
 
 describe('DSL rule card integration', () => {
+  it('switches between read-only WGSL and JS previews of the live draft without applying it', async () => {
+    const { container, window } = editorTestDom();
+    const root = createRoot(container);
+    const onChangeRule = vi.fn();
+    const rule = PRESETS.find(p => p.id === 'dsl-supernova-shockwave')!.rules[0];
+    const preview = () => container.querySelector('.compiled-preview pre');
+    try {
+      await act(() => root.render(createElement(RuleWorkbench, {
+        rules: [rule, PRESETS[0].rules[0]], count: 8000, selectedCount: 0, diagnostics: {}, paramSpecs: {},
+        onChangeRule, onAddRule: vi.fn(), onDeleteRule: vi.fn(), onUpdateParams: vi.fn(),
+        onRandomSelection: vi.fn(), onClearSelection: vi.fn(),
+      })));
+      const buttons = [...container.querySelectorAll<HTMLButtonElement>('.compiled-preview button')];
+      expect(buttons.map(b => b.textContent)).toEqual(['[查看编译 JS]', '[查看 WGSL]']);
+      const [js, wgsl] = buttons;
+      expect(preview()).toBeNull();
+      await act(() => wgsl.click());
+      expect(wgsl.getAttribute('aria-expanded')).toBe('true');
+      expect(container.textContent).toContain('当前草稿 WebGPU WGSL 计算着色器 / 仅供查看 / 不应用规则');
+      expect(preview()!.textContent).toContain('@compute @workgroup_size(64)');
+      expect(preview()!.textContent).toBe(new DslRuleCompiler().compile(rule.code).transpiledWgsl);
+      const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+      const edit = (insert: string) => act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }));
+      await edit('let =');
+      expect(preview()!.getAttribute('role')).toBe('alert');
+      expect(preview()!.textContent).toBe(new DslRuleCompiler().compile('let =').error);
+      await edit('accel.y -= 37');
+      const draft = new DslRuleCompiler().compile('accel.y -= 37');
+      expect(preview()!.textContent).toBe(draft.transpiledWgsl);
+      await act(() => js.click());
+      expect(wgsl.getAttribute('aria-expanded')).toBe('false');
+      expect(preview()!.textContent).toBe(draft.transpiledJs);
+      await act(() => wgsl.click());
+      await act(() => wgsl.click());
+      expect(preview()).toBeNull();
+      expect(onChangeRule).not.toHaveBeenCalled();
+    } finally { await act(() => root.unmount()); window.close(); }
+  });
+
   it.each([[NEW_RULE_CODE, NEW_DSL_RULE_CODE], [NEW_COLOR_RULE_CODE, NEW_DSL_COLOR_RULE_CODE]])('swaps only untouched default templates and previews scalarized JS', async (js, dsl) => {
     const { container, window } = editorTestDom();
     const root = createRoot(container);

@@ -19,6 +19,7 @@
     "maxSpeed": 0,
     "cellSize": 36,
     "colorMode": "rule",
+    "renderStyle": "solid",
     "groups": [
       {
         "name": "G0 晶格细胞",

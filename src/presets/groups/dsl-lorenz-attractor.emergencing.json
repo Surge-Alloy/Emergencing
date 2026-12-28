@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "dsl-lorenz-attractor",
+  "name": "[DSL] 洛伦兹混沌蝴蝶吸引子",
+  "summary": "经典洛伦兹三维非线性微分流 / 双翼奇异吸引子分岔 / 邻域排斥编织发光流形带",
+  "config": {
+    "dim": 3,
+    "count": 8000,
+    "seed": 1963,
+    "bounds": {
+      "halfW": 320,
+      "halfH": 260,
+      "halfD": 260
+    },
+    "boundary": "bounce",
+    "spawnLayout": "random",
+    "ticksPerSecond": 60,
+    "damping": 0.45,
+    "initialSpeed": 18,
+    "maxSpeed": 240,
+    "cellSize": 32,
+    "colorMode": "rule",
+    "renderStyle": "glow",
+    "computeBackend": "auto",
+    "groups": [
+      {
+        "name": "G0 蝴蝶流形",
+        "color": "#f59e0b",
+        "ratio": 100
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "lorenz-chaos-flow",
+      "name": "混沌流 / 竖直双翼与流形带展宽 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "param sigma = 10 [2 .. 25 : 0.2]\nparam rho = 28 [10 .. 50 : 0.5]\nparam beta = 2.667 [0.5 .. 6 : 0.05]\nparam flow_gain = 3.2 [0.5 .. 8 : 0.1]\nparam ribbon_spread = 38 [0 .. 120 : 2]\nlet lx = pos.x / 10.5\nlet ly = dim == 3 ? pos.z / 10.5 : mem[0]\nlet lz = (pos.y + 225) / 9.5\nlet dlx = sigma * (ly - lx)\nlet dly = lx * (rho - lz) - ly\nlet dlz = lx * ly - beta * lz\nif dim == 2 {\n  mem[0] = ly + dly * dt * flow_gain\n}\nlet flow = vec(dlx, dlz, dly) * 10.0 * flow_gain\nlet nb = within(11, 10)\nlet spread = limit(nb.separation, 1) * ribbon_spread\nalign(limit(flow, 240) + spread, 1 / dt, 480 / dt)",
+      "paramValues": {}
+    },
+    {
+      "id": "lorenz-wing-color",
+      "name": "翼色 / 琥珀与青紫鞍点穿越 [全部]",
+      "kind": "color",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "let wing = smoothstep(-14, 14, pos.x)\nlet rush = clamp(speed / 240, 0, 1)\nlet saddle = (1 - smoothstep(0, 42, abs(pos.x))) * rush\nlet hue = lerp(19 + 29 * rush, 268 - 84 * rush, wing)\ncolor = hsl(hue, 0.96, 0.37 + 0.16 * rush + 0.3 * saddle)\nscale = 0.68 + 0.23 * rush + 0.46 * saddle",
+      "paramValues": {}
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "dsl-hopf-fibration",
+  "name": "[DSL] 四维霍普夫纤维丛磁暴环流",
+  "summary": "四维超球面 S3 到三维空间球极投影 / 环环相扣维拉索环面磁力线风暴",
+  "config": {
+    "dim": 3,
+    "count": 8000,
+    "seed": 1931,
+    "bounds": {
+      "halfW": 280,
+      "halfH": 260,
+      "halfD": 280
+    },
+    "boundary": "bounce",
+    "spawnLayout": "random",
+    "ticksPerSecond": 60,
+    "damping": 0.14,
+    "initialSpeed": 55,
+    "maxSpeed": 210,
+    "cellSize": 36,
+    "colorMode": "rule",
+    "renderStyle": "glow",
+    "computeBackend": "auto",
+    "groups": [
+      {
+        "name": "G0 磁力线束",
+        "color": "#22d3ee",
+        "ratio": 100
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "hopf-bundle-field",
+      "name": "环流 / 球极投影与环面约束 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "param torus_r = 115 [45 .. 220 : 5]\nparam flow_speed = 145 [40 .. 280 : 5]\nparam shell_pull = 36 [0 .. 120 : 2]\nlet px = pos.x / torus_r\nlet py = (dim == 3 ? pos.z : mem[0]) / torus_r\nlet pz = pos.y / torus_r\nlet fx = 2 * (px * pz - py)\nlet fy_plane = 2 * (py * pz + px)\nlet fz_axis = 1 + pz * pz - px * px - py * py\nlet hopf_vel = norm(vec(fx, fz_axis, fy_plane)) * flow_speed\nalign(hopf_vel, 3.0, 175)\nlet r2 = px * px + py * py + pz * pz\nlet pull = (clamp(r2, 0.25, 2.8) - r2) * shell_pull\nlet confinement = norm(vec(px, pz, py)) * pull\naccel += confinement\nif dim == 2 {\n  mem[0] += hopf_vel.z * dt\n}\nmem[1] = torus_r\nlet nb = within(12, 10)\naccel += limit(nb.separation, 1) * 32",
+      "paramValues": {}
+    },
+    {
+      "id": "hopf-fiber-phase",
+      "name": "纤维色相 / 环面磁力线彩虹 [全部]",
+      "kind": "color",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "let torus_r = mem[1] > 0 ? mem[1] : 115\nlet px = pos.x / torus_r\nlet py = (dim == 3 ? pos.z : mem[0]) / torus_r\nlet pz = pos.y / torus_r\nlet angle = atan2(2 * (px * pz - py), 2 * (py * pz + px))\nlet rush = clamp(speed / 210, 0, 1)\ncolor = hsl(180 + 57.29578 * angle, 0.96, 0.4 + 0.24 * rush)\nscale = 0.66 + 0.62 * rush",
+      "paramValues": {}
+    }
+  ]
+}

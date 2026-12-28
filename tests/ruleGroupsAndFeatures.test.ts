@@ -37,9 +37,10 @@ function mooreIds(id: number, side: number, dim: 2 | 3): number[] {
 
 describe('standalone built-in rule group files', () => {
   const directory = resolve(import.meta.dirname, '../src/presets/groups');
-  it('ships exactly nine schema-v1 files and starts with the four independent Boids rules', () => {
+  it('ships exactly fourteen schema-v1 files and starts with the four independent Boids rules', () => {
     expect(readdirSync(directory).sort()).toEqual(PRESETS.map(p => `${p.id}.emergencing.json`).sort());
-    expect(PRESETS).toHaveLength(9);
+    expect(PRESETS).toHaveLength(14);
+    expect(preset('game-of-life').config.renderStyle).toBe('solid');
     expect(defaultWorkspace().presetId).toBe('boids-flocking');
     expect(defaultWorkspace().config).toMatchObject({ count: 1400, seed: 108, colorMode: 'rule', spawnLayout: 'random', ticksPerSecond: 60 });
     expect(PRESETS[0].name).toBe('经典鸟群 Boids 三律');
@@ -72,6 +73,63 @@ describe('standalone built-in rule group files', () => {
     expect(p.rules.every(r => !/ctx\.G[2-7]/.test(r.code))).toBe(true);
     expect(p.rules[0].code).toContain('ctx.G1');
     expect(p.rules[1].code).toContain('ctx.G0');
+  });
+});
+
+describe('mathematical DSL fields', () => {
+  function probe(id: string, dim: 2 | 3, x: number, y: number, z = 0) {
+    const w = load(id, { dim, count: 1, initialSpeed: 0 });
+    w.store.posX[0] = x;
+    w.store.posY[0] = y;
+    w.store.posZ[0] = z;
+    return w;
+  }
+
+  it('heats an infalling core and reverses the radial force at the expanding shock front', () => {
+    const w = probe('dsl-supernova-shockwave', 3, 40, 0);
+    w.step();
+    expect(w.store.accX[0]).toBeCloseTo(-145 * 320 / 68);
+    expect(w.store.mem[0]).toBeGreaterThan(0);
+    const coreScale = w.buildSnapshot().scales[0];
+    w.time = (2.2 + 4.08 * 190 / 380) / 1.15;
+    w.store.posX[0] = 190;
+    w.store.posY[0] = w.store.posZ[0] = 0;
+    w.step();
+    expect(w.store.accX[0]).toBeCloseTo(980);
+    expect(w.buildSnapshot().scales[0]).toBeGreaterThan(coreScale);
+  });
+
+  it('advances the hidden coordinate in 2D without leaking into world Z', () => {
+    const lorenz = probe('dsl-lorenz-attractor', 2, 21, -35);
+    const thomas = probe('dsl-thomas-labyrinth', 2, 25, 0);
+    const hopf = probe('dsl-hopf-fibration', 2, 115, 0);
+    for (const w of [lorenz, thomas, hopf]) {
+      w.step();
+      expect([w.store.posZ[0], w.store.velZ[0], w.store.accZ[0]]).toEqual([0, 0, 0]);
+    }
+    expect(lorenz.store.mem[0]).toBeCloseTo(2 * (28 - 20) * 3.2 / 60);
+    expect(thomas.store.mem[0]).toBeCloseTo(Math.sin(25 * 0.022) * 2.5 / 60);
+    expect(hopf.store.mem[0]).toBeCloseTo(145 / 60);
+  });
+
+  it.each([2, 3] as const)('follows the negative gradient of the locked %iD standing wave energy', dim => {
+    const p = [37, -83, dim === 3 ? 49 : 0];
+    const w = probe('dsl-chladni-cymatics', dim, p[0], p[1], p[2]);
+    w.updateRuleParams('chladni-standing-wave', { morph_rate: 0, jitter: 0 });
+    w.time = 17;
+    w.step();
+    const amplitude = ([x, y, z]: number[]) => {
+      const c = (mode: number, v: number) => Math.cos(mode * Math.PI * v / 280);
+      return dim === 2 ? c(5, x) * c(3, y) - c(3, x) * c(5, y)
+        : c(5, x) * c(3, y) * c(2, z) - c(3, x) * c(5, z) * c(2, y);
+    };
+    expect(w.store.mem[0]).toBeCloseTo(Math.abs(amplitude(p)), 5);
+    const acc = [w.store.accX[0], w.store.accY[0], w.store.accZ[0]];
+    for (let i = 0; i < dim; i++) {
+      const energy = (offset: number) => amplitude(p.map((v, axis) => axis === i ? v + offset : v)) ** 2;
+      const slope = (energy(0.001) - energy(-0.001)) / 0.002;
+      expect(acc[i]).toBeCloseTo(-slope * 320 * 280 / (5 * Math.PI), 3);
+    }
   });
 });
 

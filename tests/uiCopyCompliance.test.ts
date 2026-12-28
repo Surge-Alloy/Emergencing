@@ -79,7 +79,7 @@ describe('UI copy compliance', () => {
         expect(rule.code).toMatch(/^[\x00-\x7F]+$/);
         expect(Object.keys(rule.paramValues).every(key => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key))).toBe(true);
         const result = createDefaultCompilerRegistry().compile(rule.language, rule.code);
-        expect(result.ok).toBe(true);
+        expect(result.ok, result.error).toBe(true);
         for (const param of result.params) expect(param.key).toMatch(/^[a-zA-Z_][a-zA-Z0-9_]*$/);
       }
     });
@@ -138,20 +138,30 @@ describe('UI copy compliance', () => {
     }
   });
 
-  it('ships six JS and three pure DSL groups and documents the complete DSL workflow', () => {
-    expect(PRESETS).toHaveLength(9);
-    expect(sources.filter(file => file.endsWith('.emergencing.json'))).toHaveLength(9);
+  it('ships six JS and eight pure DSL groups and documents the complete DSL workflow', () => {
+    expect(PRESETS).toHaveLength(14);
+    expect(sources.filter(file => file.endsWith('.emergencing.json'))).toHaveLength(14);
     expect(PRESETS.slice(0, 6).every(p => p.rules.every(r => r.language === 'js'))).toBe(true);
-    expect(PRESETS.slice(6).map(p => p.id)).toEqual(['dsl-boids', 'dsl-vortex-galaxy', 'dsl-kuramoto-fireflies']);
+    expect(PRESETS.slice(6).map(p => p.id)).toEqual([
+      'dsl-boids', 'dsl-vortex-galaxy', 'dsl-kuramoto-fireflies', 'dsl-supernova-shockwave',
+      'dsl-lorenz-attractor', 'dsl-thomas-labyrinth', 'dsl-chladni-cymatics', 'dsl-hopf-fibration',
+    ]);
     for (const p of PRESETS.slice(6)) {
+      expect(readme).toContain(p.name);
       expect(p.rules.every(r => r.language === 'dsl')).toBe(true);
       expect(p.config.groups).toHaveLength(1);
       expect(p.config.groups![0].ratio).toBe(100);
       expect(p.config.colorMode).toBe('rule');
     }
+    for (const p of PRESETS.slice(9)) {
+      expect(p.config).toMatchObject({ count: 8000, computeBackend: 'auto', renderStyle: 'glow',
+        dim: p.id === 'dsl-chladni-cymatics' ? 2 : 3 });
+      expect(p.rules.map(r => r.kind)).toEqual(['motion', 'color']);
+      expect(p.rules.every(r => r.enabled && r.scope.mode === 'all')).toBe(true);
+    }
     for (const text of ['EmergenceDSL 专属向量规则语言手册', 'vec3 运算符重载', '粒子与全局只读符号',
       'accel / force / color / scale / mem[i]', 'nearest / within', 'for n in nb', '内置数学与向量函数表',
-      '[查看编译 JS]', '[JS 接口]', '[DSL 语法]', '撤销历史', '草稿']) expect(readme).toContain(text);
+      '[查看编译 JS]', '[查看 WGSL]', 'HDR', 'WebGPU', '65536', '[JS 接口]', '[DSL 语法]', '撤销历史', '草稿']) expect(readme).toContain(text);
   });
 
   it('keeps completion labels and insertions ASCII with Chinese details', () => {
@@ -170,45 +180,44 @@ describe('UI copy compliance', () => {
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 describe('SimClient UI integration round trips', () => {
-  it('switches every real preset through 2D, 3D and back without invalid positions', () => {
+  it.each(PRESETS)('switches $id through 2D, 3D and back without invalid positions', preset => {
     vi.stubGlobal('Worker', undefined);
     const client = new SimClient({ count: 32 });
     const ticks: number[] = [];
     const unsubscribe = client.subscribe(({ snapshot }) => ticks.push(snapshot.tick));
     try {
-      for (const preset of PRESETS) {
-        client.loadPreset(preset);
-        expect(client.getState().rules.map(r => r.id)).toEqual(preset.rules.map(r => r.id));
-        client.setConfig({ dim: 2 });
-        client.stepOnce();
-        const initial = client.getState().snapshot!;
-        expect(initial.positions.every(Number.isFinite)).toBe(true);
-        expect(initial.colors.every(v => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
-        expect(initial.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
-        expect(initial.diagnostics).toEqual({});
-        client.setConfig({ dim: 3 });
-        client.stepOnce();
-        const volume = client.getState().snapshot!;
-        expect(volume.dim).toBe(3);
-        expect(volume.count).toBe(preset.config.count);
-        expect(volume.positions.every(Number.isFinite)).toBe(true);
-        expect(volume.colors.every(v => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
-        expect(volume.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
-        expect(volume.positions.some((v, i) => i % 3 === 2 && Math.abs(v) > 1e-4)).toBe(true);
-        expect(volume.diagnostics).toEqual({});
-        client.setConfig({ dim: 2 });
-        client.stepOnce();
-        const flat = client.getState().snapshot!;
-        expect(flat.dim).toBe(2);
-        // Grid dimension changes rebuild the lattice, unlike random/dam unflattening
-        expect(flat.tick).toBe(preset.config.spawnLayout === 'grid' ? 1 : 3);
-        expect(flat.positions.every((v, i) => i % 3 !== 2 || v === 0)).toBe(true);
-        expect(flat.positions.every(Number.isFinite)).toBe(true);
-        expect(flat.colors.every(v => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
-        expect(flat.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
-        expect(flat.diagnostics).toEqual({});
-      }
-      expect(ticks.length).toBeGreaterThan(15);
+      client.loadPreset(preset);
+      expect(client.getState().rules.map(r => r.id)).toEqual(preset.rules.map(r => r.id));
+      client.setConfig({ dim: 2 });
+      client.stepOnce();
+      const initial = client.getState().snapshot!;
+      expect(initial.positions.every(Number.isFinite)).toBe(true);
+      expect(initial.colors.every(v => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
+      expect(initial.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
+      expect(initial.diagnostics).toEqual({});
+      client.setConfig({ dim: 3 });
+      client.stepOnce();
+      const volume = client.getState().snapshot!;
+      expect(volume.dim).toBe(3);
+      expect(volume.count).toBe(preset.config.count);
+      expect(volume.positions.every(Number.isFinite)).toBe(true);
+      expect(volume.colors.every(v => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
+      expect(volume.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
+      expect(volume.positions.some((v, i) => i % 3 === 2 && Math.abs(v) > 1e-4)).toBe(true);
+      expect(volume.diagnostics).toEqual({});
+      client.setConfig({ dim: 2 });
+      client.stepOnce();
+      const flat = client.getState().snapshot!;
+      expect(flat.dim).toBe(2);
+      // Grid dimension changes rebuild the lattice, unlike random/dam unflattening
+      expect(flat.tick).toBe(preset.config.spawnLayout === 'grid' ? 1 : 3);
+      expect(flat.positions.every((v, i) => i % 3 !== 2 || v === 0)).toBe(true);
+      expect(flat.positions.every(Number.isFinite)).toBe(true);
+      expect(flat.colors.every(v => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
+      expect(flat.scales.every(v => Number.isFinite(v) && v >= 0.08 && v <= 3)).toBe(true);
+      expect(flat.diagnostics).toEqual({});
+      expect(ticks.at(-1)).toBe(flat.tick);
+      expect(ticks).toContain(volume.tick);
     } finally { unsubscribe(); client.dispose(); }
   });
 

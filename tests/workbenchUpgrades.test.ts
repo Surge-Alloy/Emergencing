@@ -11,6 +11,7 @@ import { MetricsPanel } from '../src/components/MetricsPanel';
 import { RuleWorkbench, NEW_DSL_RULE_CODE, NEW_DSL_COLOR_RULE_CODE } from '../src/components/RuleWorkbench';
 import { defaultWorkspace, parseWorkspace, WORKSPACE_KEY } from '../src/workspace';
 import { parseRuleGroupFile, serializeRuleGroupFile } from '../src/presets/ruleGroupFile';
+import { PRESETS } from '../src/presets/presets';
 import { SimulationWorld } from '../src/engine/world';
 import App from '../src/App';
 
@@ -187,7 +188,7 @@ describe('application import, export and paused display round trips', () => {
     expect(button('[运行]')).toBeDefined(); expect(host.textContent).toContain('自定义生命网格');
     await importRaw(raw); expect(parseWorkspace(saved.get(WORKSPACE_KEY)!)!.customPresets).toHaveLength(2);
     await act(() => root.unmount()); root = createRoot(host); await act(() => root.render(createElement(App)));
-    expect(host.querySelectorAll('[aria-label="预设方案"] option')).toHaveLength(11);
+    expect(host.querySelectorAll('[aria-label="预设方案"] option')).toHaveLength(PRESETS.length + 2);
     expect(host.querySelector<HTMLElement>('[data-testid="live-frame"]')!.dataset.count).toBe('729');
   });
 });

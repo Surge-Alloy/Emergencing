@@ -93,8 +93,9 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
   rule: RuleSpec; count: number; groups: GroupSpec[]; diagnostic?: string; specs: RuleParamSpec[];
 } & Pick<RuleWorkbenchProps, 'onChangeRule' | 'onDeleteRule' | 'onUpdateParams'>) {
   const [draft, setDraft] = useState(rule.code);
-  const [showCompiled, setShowCompiled] = useState(false);
+  const [preview, setPreview] = useState<'js' | 'wgsl' | null>(null);
   const previewId = useId();
+  const showCompiled = preview !== null;
   const compiled = useMemo(() => showCompiled && rule.language === 'dsl' ? new DslRuleCompiler().compile(draft) : null,
     [draft, rule.language, showCompiled]);
   const draftRef = useRef(draft);
@@ -107,6 +108,7 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
   const apply = () => onChangeRule(rule.id, { code: draftRef.current });
   const switchLanguage = (language: RuleLanguage) => {
     if (language === rule.language) return;
+    setPreview(null);
     const templates = language === 'dsl' ? [[NEW_RULE_CODE, NEW_DSL_RULE_CODE], [NEW_COLOR_RULE_CODE, NEW_DSL_COLOR_RULE_CODE]] :
       [[NEW_DSL_RULE_CODE, NEW_RULE_CODE], [NEW_DSL_COLOR_RULE_CODE, NEW_COLOR_RULE_CODE]];
     const replacement = templates.find(([source]) => source === draftRef.current)?.[1];
@@ -153,10 +155,16 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
     <ErrorBoundary label="编辑器"><CodeEditor language={rule.language} value={draft} onChange={change} onApply={apply} /></ErrorBoundary>
     <button className="apply-button" onClick={apply}>[应用规则 / Ctrl+Enter]</button>
     {rule.language === 'dsl' && <div className="compiled-preview">
-      <button aria-expanded={showCompiled} aria-controls={previewId} onClick={() => setShowCompiled(value => !value)}>[查看编译 JS]</button>
-      {showCompiled && compiled && <section id={previewId} aria-label="编译 JS 预览">
-        <div className="hint">当前草稿编译结果 / 仅供查看 / 不应用规则</div>
-        {compiled.ok ? <pre tabIndex={0}>{compiled.transpiledJs}</pre> : <div className="diagnostic" role="alert">{compiled.error}</div>}
+      <div className="button-group">
+        <button aria-expanded={preview === 'js'} aria-controls={previewId}
+          onClick={() => setPreview(preview === 'js' ? null : 'js')}>[查看编译 JS]</button>
+        <button aria-expanded={preview === 'wgsl'} aria-controls={previewId}
+          onClick={() => setPreview(preview === 'wgsl' ? null : 'wgsl')}>[查看 WGSL]</button>
+      </div>
+      {compiled && <section id={previewId} aria-label={preview === 'wgsl' ? 'WGSL 预览' : '编译 JS 预览'}>
+        <div className="hint">{preview === 'wgsl' ? '当前草稿 WebGPU WGSL 计算着色器' : '当前草稿编译结果'} / 仅供查看 / 不应用规则</div>
+        {compiled.ok ? <pre tabIndex={0}>{preview === 'wgsl' ? compiled.transpiledWgsl : compiled.transpiledJs}</pre>
+          : <pre tabIndex={0} className="diagnostic" role="alert">{compiled.error}</pre>}
       </section>}
     </div>}
     {diagnostic && <div className="diagnostic" role="alert">{diagnostic}</div>}

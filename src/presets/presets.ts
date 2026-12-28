@@ -7,6 +7,11 @@ import predatorPrey from './groups/predator-prey.emergencing.json';
 import dslBoids from './groups/dsl-boids.emergencing.json';
 import dslGalaxy from './groups/dsl-vortex-galaxy.emergencing.json';
 import dslFireflies from './groups/dsl-kuramoto-fireflies.emergencing.json';
+import dslSupernova from './groups/dsl-supernova-shockwave.emergencing.json';
+import dslLorenz from './groups/dsl-lorenz-attractor.emergencing.json';
+import dslThomas from './groups/dsl-thomas-labyrinth.emergencing.json';
+import dslChladni from './groups/dsl-chladni-cymatics.emergencing.json';
+import dslHopf from './groups/dsl-hopf-fibration.emergencing.json';
 import { parseRuleGroupFile, type RuleGroupFile } from './ruleGroupFile';
 
 export type PresetDefinition = Omit<RuleGroupFile, 'schemaVersion'>;
@@ -18,4 +23,7 @@ function loadBuiltIn(value: unknown): RuleGroupFile {
   return preset;
 }
 
-export const PRESETS: PresetDefinition[] = [boids, fluid, life, nearest, particleLife, predatorPrey, dslBoids, dslGalaxy, dslFireflies].map(loadBuiltIn);
+export const PRESETS: PresetDefinition[] = [
+  boids, fluid, life, nearest, particleLife, predatorPrey,
+  dslBoids, dslGalaxy, dslFireflies, dslSupernova, dslLorenz, dslThomas, dslChladni, dslHopf,
+].map(loadBuiltIn);

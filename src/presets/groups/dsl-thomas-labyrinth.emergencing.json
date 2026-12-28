@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "dsl-thomas-labyrinth",
+  "name": "[DSL] 托马斯旋度混沌晶格迷宫",
+  "summary": "Rene Thomas 循环对称旋度方程 dx=sin(y)-bx / 三维互锁混沌涡管圣堂",
+  "config": {
+    "dim": 3,
+    "count": 8000,
+    "seed": 1999,
+    "bounds": {
+      "halfW": 300,
+      "halfH": 300,
+      "halfD": 300
+    },
+    "boundary": "wrap",
+    "spawnLayout": "random",
+    "ticksPerSecond": 60,
+    "damping": 0.18,
+    "initialSpeed": 40,
+    "maxSpeed": 175,
+    "cellSize": 38,
+    "colorMode": "rule",
+    "renderStyle": "glow",
+    "computeBackend": "auto",
+    "groups": [
+      {
+        "name": "G0 旋度涡管",
+        "color": "#a78bfa",
+        "ratio": 100
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "thomas-curl-lattice",
+      "name": "旋度场 / 三轴循环对称涡管 [全部]",
+      "kind": "motion",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "param b = 0.19 [0.05 .. 0.35 : 0.005]\nparam freq = 0.022 [0.008 .. 0.045 : 0.001]\nparam speed_gain = 145 [40 .. 280 : 5]\nlet sx = pos.x * freq\nlet sy = pos.y * freq\nlet sz = dim == 3 ? pos.z * freq : mem[0]\nlet fx = sin(sy) - b * sx\nlet fy = sin(sz) - b * sy\nlet fz = sin(sx) - b * sz\nif dim == 2 {\n  mem[0] = sz + fz * dt * 2.5\n}\nmem[1] = freq\nalign(vec(fx, fy, fz) * speed_gain, 3.2, 160)\nlet nb = within(12, 10)\naccel += limit(nb.separation, 1) * 24",
+      "paramValues": {}
+    },
+    {
+      "id": "thomas-helicity-color",
+      "name": "相位色 / 三重对称虹彩涡流 [全部]",
+      "kind": "color",
+      "enabled": true,
+      "language": "dsl",
+      "scope": {
+        "mode": "all",
+        "groupsMask": 255,
+        "rangeStart": 0,
+        "rangeEnd": 0
+      },
+      "code": "let freq = mem[1] > 0 ? mem[1] : 0.022\nlet sx = pos.x * freq\nlet sy = pos.y * freq\nlet sz = dim == 3 ? pos.z * freq : mem[0]\n# Project onto the plane normal to (1, 1, 1)\nlet angle = atan2(1.7320508 * (sy - sz), 2 * sx - sy - sz)\nlet pulse = 0.5 + 0.5 * cos(3 * angle + sx + sy + sz)\nlet rush = clamp(speed / 175, 0, 1)\ncolor = hsl(180 + 57.29578 * angle + 55 * rush, 0.92, 0.34 + 0.21 * pulse + 0.13 * rush)\nscale = 0.72 + 0.42 * pulse + 0.28 * rush",
+      "paramValues": {}
+    }
+  ]
+}
