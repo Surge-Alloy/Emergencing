@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PerspectiveCamera, Vector3 } from 'three';
+import { InstancedMesh, Matrix4, MeshBasicMaterial, PerspectiveCamera, Quaternion, SphereGeometry, Vector3 } from 'three';
 import { PRESETS } from '../src/presets/presets';
+import { writeInstancePositions } from '../src/components/ViewportCanvas';
 import type { RuleSpec } from '../src/engine/types';
 import type { MainToWorkerMsg, WorkerToMainMsg } from '../src/worker/protocol';
 import { findParticlesInScreenRect, SimClient } from '../src/worker/simClient';
@@ -11,6 +12,71 @@ const rule = (id = 'force'): RuleSpec => ({
   code: "p.addAccel(param('force', 12, 0, 100), 0, 0);", paramValues: {},
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+describe('instance position matrices', () => {
+  it.each([2, 3] as const)('writes non-degenerate translation matrices from zero buffers in %iD', (dim) => {
+    const mesh = new InstancedMesh(new SphereGeometry(2.6, 10, 8), new MeshBasicMaterial(), 8);
+    try {
+      const matrixArray = mesh.instanceMatrix.array as Float32Array;
+      // Explicitly recreate zero-initialized storage even when Three.js seeds identities.
+      matrixArray.fill(0);
+      expect(matrixArray.every((value) => value === 0)).toBe(true);
+      const positions = new Float32Array([12, -7, 9, -4, 5, -11, 0, 0, 3]);
+      const count = positions.length / 3;
+      expect(writeInstancePositions(matrixArray, positions, count, dim)).toBe(count);
+      const mat = new Matrix4();
+      const position = new Vector3(), rotation = new Quaternion(), scale = new Vector3();
+      for (let id = 0; id < count; id++) {
+        const p = id * 3;
+        mesh.getMatrixAt(id, mat);
+        expect(mat.determinant()).toBe(1);
+        expect(mat.elements[15]).toBe(1);
+        expect(mat.elements).toEqual([
+          1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+          positions[p], positions[p + 1], dim === 2 ? 0 : positions[p + 2], 1,
+        ]);
+        mat.decompose(position, rotation, scale);
+        expect(position.toArray()).toEqual([positions[p], positions[p + 1], dim === 2 ? 0 : positions[p + 2]]);
+        expect(scale.toArray()).toEqual([1, 1, 1]);
+        expect(rotation.toArray()).toEqual([0, 0, 0, 1]);
+      }
+      expect(matrixArray.subarray(count * 16).every((value) => value === 0)).toBe(true);
+    } finally {
+      mesh.geometry.dispose(); mesh.material.dispose(); mesh.dispose();
+    }
+  });
+
+  it('overwrites stale rotation, scale, perspective and depth entries on repeated updates', () => {
+    const matrixArray = new Float32Array(16).fill(7);
+    const positions = new Float32Array([4, -5, 6]);
+    expect(writeInstancePositions(matrixArray, positions, 1, 3)).toBe(1);
+    expect(Array.from(matrixArray)).toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 4, -5, 6, 1]);
+    expect(writeInstancePositions(matrixArray, positions, 1, 2)).toBe(1);
+    expect(Array.from(matrixArray)).toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 4, -5, 0, 1]);
+  });
+
+  it.each([
+    { count: -2, matrixLength: 32, positionsLength: 6, expected: 0 },
+    { count: 0, matrixLength: 32, positionsLength: 6, expected: 0 },
+    { count: 1.9, matrixLength: 32, positionsLength: 6, expected: 1 },
+    { count: 8, matrixLength: 31, positionsLength: 6, expected: 1 },
+    { count: 8, matrixLength: 128, positionsLength: 5, expected: 1 },
+    { count: 8, matrixLength: 128, positionsLength: 6, expected: 2 },
+    { count: 8, matrixLength: 15, positionsLength: 6, expected: 0 },
+    { count: 8, matrixLength: 32, positionsLength: 2, expected: 0 },
+    { count: 8, matrixLength: 0, positionsLength: 6, expected: 0 },
+    { count: 8, matrixLength: 32, positionsLength: 0, expected: 0 },
+  ])('bounds writes to complete instances for $count / $matrixLength / $positionsLength', ({ count, matrixLength, positionsLength, expected }) => {
+    const matrixArray = new Float32Array(matrixLength).fill(7);
+    const positions = new Float32Array(positionsLength).fill(2);
+    expect(writeInstancePositions(matrixArray, positions, count, 3)).toBe(expected);
+    for (let id = 0; id < expected; id++) {
+      expect(Array.from(matrixArray.subarray(id * 16, (id + 1) * 16)))
+        .toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 2, 2, 1]);
+    }
+    expect(matrixArray.subarray(expected * 16).every((value) => value === 7)).toBe(true);
+  });
+});
 
 describe('screen-space selection', () => {
   it('normalizes reversed corners and forces the XY plane in 2D', () => {

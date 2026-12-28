@@ -17,6 +17,30 @@ const overlayStyle: CSSProperties = {
   position: 'absolute', zIndex: 1, font: '11px monospace', color: '#94a3b8',
 };
 
+export function writeInstancePositions(matrixArray: Float32Array, positions: Float32Array, count: number, dim: Dimension): number {
+  const activeCount = Math.min(Math.max(0, Math.floor(count)), Math.floor(matrixArray.length / 16), Math.floor(positions.length / 3));
+  for (let id = 0; id < activeCount; id++) {
+    const offset = id * 16, p = id * 3;
+    matrixArray[offset] = 1;
+    matrixArray[offset + 1] = 0;
+    matrixArray[offset + 2] = 0;
+    matrixArray[offset + 3] = 0;
+    matrixArray[offset + 4] = 0;
+    matrixArray[offset + 5] = 1;
+    matrixArray[offset + 6] = 0;
+    matrixArray[offset + 7] = 0;
+    matrixArray[offset + 8] = 0;
+    matrixArray[offset + 9] = 0;
+    matrixArray[offset + 10] = 1;
+    matrixArray[offset + 11] = 0;
+    matrixArray[offset + 12] = positions[p];
+    matrixArray[offset + 13] = positions[p + 1];
+    matrixArray[offset + 14] = dim === 2 ? 0 : positions[p + 2];
+    matrixArray[offset + 15] = 1;
+  }
+  return activeCount;
+}
+
 export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSelection }: ViewportCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const marqueeRef = useRef<HTMLDivElement>(null);
@@ -129,6 +153,12 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
     const geometry = new THREE.SphereGeometry(2.6, 10, 8);
     const material = new THREE.MeshBasicMaterial({ color: 0xffffff });
     const mesh = new THREE.InstancedMesh(geometry, material, capacity);
+    const matrix = mesh.instanceMatrix.array as Float32Array;
+    matrix.fill(0);
+    for (let id = 0; id < capacity; id++) {
+      const offset = id * 16;
+      matrix[offset] = 1; matrix[offset + 5] = 1; matrix[offset + 10] = 1; matrix[offset + 15] = 1;
+    }
     mesh.count = 0;
     mesh.frustumCulled = false;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -143,14 +173,7 @@ export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSele
         renderedSnapshot = frame;
         mesh.count = frame ? Math.min(capacity, frame.count, Math.floor(frame.positions.length / 3), Math.floor(frame.colors.length / 3)) : 0;
         if (frame) {
-          const matrix = mesh.instanceMatrix.array;
-          for (let id = 0; id < mesh.count; id++) {
-            const offset = id * 16, p = id * 3;
-            // Matrices start as identities; only translation needs updating.
-            matrix[offset + 12] = frame.positions[p];
-            matrix[offset + 13] = frame.positions[p + 1];
-            matrix[offset + 14] = dim === 2 ? 0 : frame.positions[p + 2];
-          }
+          mesh.count = writeInstancePositions(mesh.instanceMatrix.array as Float32Array, frame.positions, mesh.count, dim);
           mesh.instanceColor!.array.set(frame.colors.subarray(0, mesh.count * 3));
           mesh.instanceMatrix.needsUpdate = true; mesh.instanceColor!.needsUpdate = true;
         }
