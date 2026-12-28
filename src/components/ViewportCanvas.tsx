@@ -1,0 +1,288 @@
+import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { Dimension, FrameSnapshot, WorldBounds } from '../engine/types';
+import { findParticlesInScreenRect } from '../worker/simClient';
+
+export interface ViewportCanvasProps {
+  snapshot: FrameSnapshot | null;
+  dim: Dimension;
+  bounds: WorldBounds;
+  onBoxSelect: (ids: number[], additive: boolean) => void;
+  onClearSelection?: () => void;
+}
+
+const overlayStyle: CSSProperties = {
+  position: 'absolute', zIndex: 1, font: '11px monospace', color: '#94a3b8',
+};
+
+export function ViewportCanvas({ snapshot, dim, bounds, onBoxSelect, onClearSelection }: ViewportCanvasProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const marqueeRef = useRef<HTMLDivElement>(null);
+  const latest = useRef({ snapshot, onBoxSelect, onClearSelection });
+  latest.current = { snapshot, onBoxSelect, onClearSelection };
+  const resetCameraRef = useRef<() => void>(() => {});
+  const [error, setError] = useState<string | null>(null);
+  const { halfW, halfH, halfD } = bounds;
+
+  useEffect(() => {
+    const container = containerRef.current!;
+    const marquee = marqueeRef.current!;
+    let renderer: THREE.WebGLRenderer;
+    setError(null);
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    } catch {
+      setError('[WEBGL UNAVAILABLE] CHECK BROWSER GRAPHICS SUPPORT');
+      return;
+    }
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setClearColor('#070b12');
+    const canvas = renderer.domElement;
+    Object.assign(canvas.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', touchAction: 'none' });
+    container.prepend(canvas);
+    const scene = new THREE.Scene();
+    const orthographic = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
+    const perspective = new THREE.PerspectiveCamera(48, 1, 0.1, 10000);
+    const camera = dim === 2 ? orthographic : perspective;
+    camera.up.set(0, 1, 0);
+    const controls = dim === 3 ? new OrbitControls(perspective, canvas) : null;
+    if (controls) { controls.enableDamping = true; controls.dampingFactor = 0.08; }
+    let width = 1, height = 1, panX = 0, panY = 0;
+    let shiftHeld = false;
+
+    function updateOrtho(): void {
+      const aspect = width / height;
+      const viewH = Math.max(halfH * 2, halfW * 2 / aspect) * 1.12;
+      orthographic.left = -viewH * aspect / 2; orthographic.right = viewH * aspect / 2;
+      orthographic.top = viewH / 2; orthographic.bottom = -viewH / 2;
+      orthographic.position.set(panX, panY, 1000);
+      orthographic.lookAt(panX, panY, 0);
+      orthographic.updateProjectionMatrix(); orthographic.updateMatrixWorld();
+    }
+    function fitCamera(): void {
+      if (dim === 2) { panX = 0; panY = 0; orthographic.zoom = 1; updateOrtho(); }
+      else {
+        // Flush residual orbit damping before assigning a fresh camera pose.
+        if (controls) {
+          controls.enableDamping = false; controls.update(); controls.enableDamping = true;
+        }
+        // Fit the bounding sphere in the narrower horizontal/vertical field.
+        const radius = Math.hypot(halfW, halfH, halfD);
+        const vertical = THREE.MathUtils.degToRad(perspective.fov) / 2;
+        const angle = Math.min(vertical, Math.atan(Math.tan(vertical) * width / height));
+        const distance = radius / Math.sin(angle) * 1.12;
+        perspective.position.set(0.8, 0.6, 1).normalize().multiplyScalar(distance);
+        perspective.near = Math.max(0.1, distance / 1000);
+        perspective.far = distance * 8 + radius * 2;
+        perspective.lookAt(0, 0, 0); perspective.updateProjectionMatrix();
+        if (controls) {
+          controls.target.set(0, 0, 0);
+          controls.minDistance = Math.max(5, radius * 0.05);
+          controls.maxDistance = distance * 6;
+          controls.update();
+        }
+        perspective.updateMatrixWorld();
+      }
+    }
+    resetCameraRef.current = fitCamera;
+    function resize(): void {
+      const rect = container.getBoundingClientRect();
+      width = Math.max(1, rect.width); height = Math.max(1, rect.height);
+      renderer.setSize(width, height, false);
+      perspective.aspect = width / height; perspective.updateProjectionMatrix();
+      updateOrtho();
+    }
+    resize(); fitCamera();
+    const resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(container);
+
+    const disposable: { dispose(): void }[] = [];
+    function addLines(points: number[], color: number, opacity: number): void {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+      const material = new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity, depthWrite: false });
+      scene.add(new THREE.LineSegments(geometry, material));
+      disposable.push(geometry, material);
+    }
+    if (dim === 2) {
+      addLines([
+        -halfW, -halfH, 0, halfW, -halfH, 0, halfW, -halfH, 0, halfW, halfH, 0,
+        halfW, halfH, 0, -halfW, halfH, 0, -halfW, halfH, 0, -halfW, -halfH, 0,
+      ], 0x3b829b, 0.85);
+      addLines([-halfW, 0, -1, halfW, 0, -1, 0, -halfH, -1, 0, halfH, -1], 0x33465e, 0.4);
+    } else {
+      const box = new THREE.BoxGeometry(halfW * 2, halfH * 2, halfD * 2);
+      const edges = new THREE.EdgesGeometry(box);
+      box.dispose();
+      const material = new THREE.LineBasicMaterial({ color: 0x3b829b, transparent: true, opacity: 0.65 });
+      scene.add(new THREE.LineSegments(edges, material)); disposable.push(edges, material);
+      const grid: number[] = [];
+      for (let i = 0; i <= 16; i++) {
+        const x = -halfW + halfW * 2 * i / 16, z = -halfD + halfD * 2 * i / 16;
+        grid.push(x, -halfH, -halfD, x, -halfH, halfD, -halfW, -halfH, z, halfW, -halfH, z);
+      }
+      addLines(grid, 0x33465e, 0.3);
+    }
+    const capacity = 16384;
+    const geometry = new THREE.SphereGeometry(2.6, 10, 8);
+    const material = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const mesh = new THREE.InstancedMesh(geometry, material, capacity);
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
+    mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    scene.add(mesh); disposable.push(geometry, material, mesh);
+    let renderedSnapshot: FrameSnapshot | null = null;
+    let animationFrame = 0;
+    function render(): void {
+      const frame = latest.current.snapshot;
+      if (frame !== renderedSnapshot) {
+        renderedSnapshot = frame;
+        mesh.count = frame ? Math.min(capacity, frame.count, Math.floor(frame.positions.length / 3), Math.floor(frame.colors.length / 3)) : 0;
+        if (frame) {
+          const matrix = mesh.instanceMatrix.array;
+          for (let id = 0; id < mesh.count; id++) {
+            const offset = id * 16, p = id * 3;
+            // Matrices start as identities; only translation needs updating.
+            matrix[offset + 12] = frame.positions[p];
+            matrix[offset + 13] = frame.positions[p + 1];
+            matrix[offset + 14] = dim === 2 ? 0 : frame.positions[p + 2];
+          }
+          mesh.instanceColor!.array.set(frame.colors.subarray(0, mesh.count * 3));
+          mesh.instanceMatrix.needsUpdate = true; mesh.instanceColor!.needsUpdate = true;
+        }
+      }
+      if (controls?.enabled) controls.update();
+      renderer.render(scene, camera);
+      animationFrame = requestAnimationFrame(render);
+    }
+    animationFrame = requestAnimationFrame(render);
+
+    type Drag = { pointerId: number; mode: 'select' | 'pan'; x: number; y: number; lastX: number; lastY: number };
+    let drag: Drag | null = null;
+    const vector = new THREE.Vector3();
+    function point(event: PointerEvent): { x: number; y: number } {
+      const rect = canvas.getBoundingClientRect();
+      return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    }
+    function updateControls(): void { if (controls) controls.enabled = !shiftHeld && drag?.mode !== 'select'; }
+    function showMarquee(x: number, y: number): void {
+      if (!drag) return;
+      Object.assign(marquee.style, { display: 'block', left: `${Math.min(drag.x, x)}px`, top: `${Math.min(drag.y, y)}px`,
+        width: `${Math.abs(x - drag.x)}px`, height: `${Math.abs(y - drag.y)}px` });
+    }
+    function pointerDown(event: PointerEvent): void {
+      if (event.button !== 0 || drag) return;
+      container.focus({ preventScroll: true });
+      shiftHeld = event.shiftKey;
+      const { x, y } = point(event);
+      if (shiftHeld || dim === 2) {
+        drag = { pointerId: event.pointerId, mode: shiftHeld ? 'select' : 'pan', x, y, lastX: x, lastY: y };
+        updateControls();
+        if (drag.mode === 'select') showMarquee(x, y);
+        canvas.setPointerCapture(event.pointerId);
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+    }
+    function pointerMove(event: PointerEvent): void {
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const { x, y } = point(event);
+      if (drag.mode === 'select') showMarquee(x, y);
+      else {
+        panX -= (x - drag.lastX) * (orthographic.right - orthographic.left) / width / orthographic.zoom;
+        panY += (y - drag.lastY) * (orthographic.top - orthographic.bottom) / height / orthographic.zoom;
+        updateOrtho();
+      }
+      drag.lastX = x; drag.lastY = y;
+      event.preventDefault(); event.stopImmediatePropagation();
+    }
+    function endDrag(event: PointerEvent, select: boolean): void {
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const previous = drag;
+      drag = null; marquee.style.display = 'none'; updateControls();
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+      event.stopImmediatePropagation();
+      const frame = latest.current.snapshot;
+      if (select && previous.mode === 'select' && frame) {
+        const { x, y } = point(event);
+        camera.updateMatrixWorld();
+        const ids = findParticlesInScreenRect(frame.positions, frame.count, dim, (px, py, pz) => {
+          vector.set(px, py, pz).applyMatrix4(camera.matrixWorldInverse);
+          const inFront = vector.z < 0;
+          vector.set(px, py, pz).project(camera);
+          return { sx: (vector.x + 1) * width / 2, sy: (1 - vector.y) * height / 2,
+            visible: inFront && vector.z >= -1 && vector.z <= 1 && Math.abs(vector.x) <= 1 && Math.abs(vector.y) <= 1 };
+        }, { minX: previous.x, minY: previous.y, maxX: x, maxY: y });
+        latest.current.onBoxSelect(ids, event.ctrlKey || event.metaKey);
+      }
+    }
+    const pointerUp = (event: PointerEvent) => endDrag(event, true);
+    const pointerCancel = (event: PointerEvent) => endDrag(event, false);
+    function wheel(event: WheelEvent): void {
+      if (dim !== 2) return;
+      event.preventDefault();
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
+      orthographic.zoom = THREE.MathUtils.clamp(orthographic.zoom * Math.exp(-delta * 0.001), 0.25, 6);
+      orthographic.updateProjectionMatrix();
+    }
+    function keyDown(event: KeyboardEvent): void {
+      if (event.key === 'Shift') { shiftHeld = true; updateControls(); }
+      if (event.key === 'Escape' && container.contains(document.activeElement)) latest.current.onClearSelection?.();
+    }
+    function keyUp(event: KeyboardEvent): void {
+      if (event.key === 'Shift') { shiftHeld = false; updateControls(); }
+    }
+    function blur(): void {
+      shiftHeld = false;
+      const pointerId = drag?.pointerId;
+      drag = null; marquee.style.display = 'none'; updateControls();
+      if (pointerId !== undefined && canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
+    }
+    // Capture phase intercepts selection before OrbitControls sees pointer events.
+    canvas.addEventListener('pointerdown', pointerDown, true);
+    canvas.addEventListener('pointermove', pointerMove, true);
+    canvas.addEventListener('pointerup', pointerUp, true);
+    canvas.addEventListener('pointercancel', pointerCancel, true);
+    canvas.addEventListener('lostpointercapture', pointerCancel);
+    canvas.addEventListener('wheel', wheel, { passive: false });
+    canvas.addEventListener('dblclick', fitCamera);
+    window.addEventListener('keydown', keyDown); window.addEventListener('keyup', keyUp); window.addEventListener('blur', blur);
+
+    return () => {
+      cancelAnimationFrame(animationFrame); resizeObserver.disconnect(); blur();
+      canvas.removeEventListener('pointerdown', pointerDown, true);
+      canvas.removeEventListener('pointermove', pointerMove, true);
+      canvas.removeEventListener('pointerup', pointerUp, true);
+      canvas.removeEventListener('pointercancel', pointerCancel, true);
+      canvas.removeEventListener('lostpointercapture', pointerCancel);
+      canvas.removeEventListener('wheel', wheel); canvas.removeEventListener('dblclick', fitCamera);
+      window.removeEventListener('keydown', keyDown); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', blur);
+      controls?.dispose();
+      for (const resource of disposable) resource.dispose();
+      scene.clear(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove();
+      resetCameraRef.current = () => {};
+    };
+  }, [dim, halfW, halfH, halfD]);
+
+  return (
+    <div ref={containerRef} tabIndex={0} role="region" aria-label="Particle simulation viewport"
+      style={{ position: 'relative', width: '100%', height: '100%', minWidth: 0, minHeight: 0, overflow: 'hidden', background: '#070b12' }}>
+      <div ref={marqueeRef} aria-hidden="true" style={{ position: 'absolute', display: 'none', pointerEvents: 'none', zIndex: 2,
+        boxSizing: 'border-box', border: '1px solid #38bdf8', background: 'rgba(56, 189, 248, 0.12)' }} />
+      <button type="button" onClick={() => resetCameraRef.current()} style={{ ...overlayStyle, right: 12, top: 12,
+        border: '1px solid #33465e', background: '#0b1422', color: '#bae6fd', padding: '6px 9px', cursor: 'pointer' }}>
+        [RESET CAMERA]
+      </button>
+      <div style={{ ...overlayStyle, bottom: 12, left: 12, right: 12, pointerEvents: 'none' }}>
+        {dim === 2 ? '[2D ORTHO] DRAG PAN | WHEEL ZOOM | SHIFT+DRAG SELECT'
+          : '[3D ORBIT] DRAG ORBIT | RIGHT-DRAG PAN | SHIFT+DRAG SELECT'}
+      </div>
+      {error && <div role="status" style={{ ...overlayStyle, top: '50%', left: 12 }}>{error}</div>}
+    </div>
+  );
+}
+
+export default ViewportCanvas;
