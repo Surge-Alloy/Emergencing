@@ -24,6 +24,9 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
   const inputRef = useRef<HTMLInputElement>(null);
   const [fileWarning, setFileWarning] = useState('');
   const presets = [...PRESETS, ...customPresets];
+  const isDslPreset = (item: (typeof presets)[number]) => item.rules.length > 0 && item.rules.every(r => r.language === 'dsl');
+  const dslPresets = presets.filter(isDslPreset);
+  const otherPresets = presets.filter(item => !isDslPreset(item));
   const importFile = async (file: File | undefined) => {
     if (!file) return;
     try {
@@ -66,7 +69,12 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
       </div>
       <div className="control-row preset-row">
         <label className="inline-label">预设方案 <select aria-label="预设方案" value={presetId} onChange={event => onPreset(event.target.value)}>
-          {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          <optgroup label="DSL 规则群 (推荐)">
+            {dslPresets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </optgroup>
+          <optgroup label="JS / 混合规则群">
+            {otherPresets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </optgroup>
         </select></label>
         <label className="inline-label">计算 <select aria-label="计算后端" value={config.computeBackend ?? 'auto'}
           onChange={event => onConfig({ computeBackend: event.target.value as WorldConfig['computeBackend'] })}>

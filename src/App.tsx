@@ -18,10 +18,14 @@ import {
 import { defaultWorkspace, randomSubset, readWorkspace, WORKSPACE_KEY } from './workspace';
 
 const IGPU_DISMISSED = 'emergencing:igpu-tip-dismissed';
+const ENTRY_TIP_DISMISSED = 'emergencing:entry-tip-dismissed';
 
 export default function App() {
   const [igpuDismissed, setIgpuDismissed] = useState(() => {
     try { return sessionStorage.getItem(IGPU_DISMISSED) === '1'; } catch { return false; }
+  });
+  const [entryTipDismissed, setEntryTipDismissed] = useState(() => {
+    try { return sessionStorage.getItem(ENTRY_TIP_DISMISSED) === '1'; } catch { return false; }
   });
   const [initial] = useState(readWorkspace);
   const [perfCheck, setPerfCheck] = useState(probeCurrentDevice);
@@ -78,7 +82,10 @@ export default function App() {
     const preset = [...PRESETS, ...customPresets].find(item => item.id === id);
     if (!preset) return;
     setPresetId(id); setWorkspaceEpoch(epoch => epoch + 1);
-    run(client => client.loadPreset(preset));
+    const nextPreset = preset.config.computeBackend === 'auto' && state.config.computeBackend === 'webgpu'
+      ? { ...preset, config: { ...preset.config, computeBackend: 'webgpu' as const } }
+      : preset;
+    run(client => client.loadPreset(nextPreset));
   };
   const resetDefault = () => {
     const defaults = defaultWorkspace();
@@ -141,6 +148,13 @@ export default function App() {
       <div className="viewport-shell">
         <div className="viewport-heading"><span className="status-light" /><span>[实时场域] {state.config.dim}D / Y轴向上</span>
           <span className="muted">同步双缓冲规则引擎</span></div>
+        {!entryTipDismissed && <div className="entry-tip-banner" role="status">
+          <span>[使用建议] 推荐优先使用DSL规则群及webGPU哦</span>
+          <button type="button" onClick={() => {
+            try { sessionStorage.setItem(ENTRY_TIP_DISMISSED, '1'); } catch { /* 会话存储不可用 */ }
+            setEntryTipDismissed(true);
+          }}>[知道了]</button>
+        </div>}
         {state.overloadAlert && <div className="overload-banner" role="alert">
           <span>{state.overloadAlert}</span>
           <button type="button" className="primary" onClick={() => run(c => c.resumeFromOverload(false))}>[继续演算]</button>

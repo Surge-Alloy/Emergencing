@@ -1,13 +1,22 @@
-import { DEFAULT_BACKEND_OPTIONS, type RuleSpec, type WorldConfig } from './engine/types';
+import { DEFAULT_BACKEND_OPTIONS, type ComputeBackend, type RuleSpec, type WorldConfig } from './engine/types';
 import { DEFAULT_WORLD_CONFIG } from './engine/world';
 import { PRESETS } from './presets/presets';
 import { parseRuleGroupFile, record, validConfig, validRules, type RuleGroupFile } from './presets/ruleGroupFile';
 
 export const WORKSPACE_KEY = 'emergencing.workspace.v3';
 export interface Workspace { presetId: string; config: WorldConfig; rules: RuleSpec[]; customPresets: RuleGroupFile[] }
+export function supportsWebGpu(): boolean {
+  return typeof navigator !== 'undefined' && 'gpu' in navigator && Boolean(navigator.gpu);
+}
+export function preferredDefaultBackend(): ComputeBackend {
+  return supportsWebGpu() ? 'webgpu' : DEFAULT_BACKEND_OPTIONS.computeBackend;
+}
 export function defaultWorkspace(): Workspace {
   const preset = PRESETS[0];
-  return { presetId: preset.id, config: { ...DEFAULT_WORLD_CONFIG, ...preset.config,
+  const computeBackend = preset.config.computeBackend && preset.config.computeBackend !== 'auto'
+    ? preset.config.computeBackend
+    : preferredDefaultBackend();
+  return { presetId: preset.id, config: { ...DEFAULT_WORLD_CONFIG, ...preset.config, computeBackend,
     bounds: { ...DEFAULT_WORLD_CONFIG.bounds, ...preset.config.bounds }, groups: (preset.config.groups ?? DEFAULT_WORLD_CONFIG.groups).map(g => ({ ...g })) },
   customPresets: [], rules: preset.rules.map(rule => ({ ...rule, scope: { ...rule.scope }, paramValues: { ...rule.paramValues } })) };
 }
