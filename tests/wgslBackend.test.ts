@@ -4,6 +4,8 @@ import { ParticleStore } from '../src/engine/particleStore';
 import { SpatialHashGrid } from '../src/engine/spatialGrid';
 import { SimulationWorld } from '../src/engine/world';
 import { WebGpuAccelerator } from '../src/engine/webgpuEngine';
+import * as kernels from '../src/engine/webgpuKernels';
+import { LINE_SHADER, PARTICLE_SHADER, WebGpuCanvasRenderer } from '../src/engine/webgpuRenderer';
 import { DslRuleCompiler } from '../src/rules/dslCompiler';
 import { PRESETS } from '../src/presets/presets';
 import { parseRuleGroupFile, validConfig } from '../src/presets/ruleGroupFile';
@@ -123,6 +125,13 @@ describe('dual DSL emission', () => {
       expect(result.transpiledWgsl).toContain('array<u32, 32>');
     }
   });
+  it('queries neighbor cells and retains the scan uniform binding', () => {
+    const shader = checkModule('let nb = within(80); let near = nearest(4, 80); mem[0] += nb.count + near.count');
+    expect(shader).toContain('cellSpan[gridIndex(');
+    expect(shader).toContain('for (var slot = span.x; slot < span.y; slot++)');
+    expect(shader).not.toContain('for (var slot = 0u; slot < u.count; slot++)');
+    expect(kernels.scanBlocksPrefixShader).toContain('_ = u.count;');
+  });
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -217,6 +226,137 @@ function mockDevice() {
 }
 
 describe('WebGPU command stream', () => {
+  it('keeps workgroup storage within the WebGPU 16 KB limit for every exported shader', () => {
+    const shaders = [...Object.values(kernels), PARTICLE_SHADER, LINE_SHADER].filter((value): value is string => typeof value === 'string');
+    for (const shader of shaders) {
+      let bytes = 0;
+      for (const match of shader.matchAll(/var\s*<\s*workgroup\s*>\s*\w+\s*:\s*array\s*<\s*(vec4f|vec2f|vec2u|vec4u|f32|u32)\s*,\s*(\d+)\s*>/g)) {
+        const size = match[1].startsWith('vec4') ? 16 : match[1].startsWith('vec2') ? 8 : 4;
+        bytes += size * Number(match[2]);
+      }
+      expect(bytes, `workgroup storage ${bytes} bytes`).toBeLessThanOrEqual(16384);
+    }
+  });
+  it('does not assign to multi-component swizzles in exported WGSL shaders', () => {
+    const shaders = [...Object.values(kernels), PARTICLE_SHADER, LINE_SHADER].filter((value): value is string => typeof value === 'string');
+    const swizzleAssignment = /\.[xyzwrgba]{2,4}\s*[+\-*\/]?=/;
+    for (const shader of shaders) expect(shader).not.toMatch(swizzleAssignment);
+  });
+  it('keeps brackets balanced in every exported WGSL shader', () => {
+    const shaders = [...Object.values(kernels), PARTICLE_SHADER, LINE_SHADER].filter((value): value is string => typeof value === 'string');
+    for (const shader of shaders) {
+      const stack: string[] = [];
+      const pairs: Record<string, string> = { ')': '(', '}': '{', ']': '[' };
+      for (const char of shader) {
+        if ('({['.includes(char)) stack.push(char);
+        else if (char in pairs) expect(stack.pop()).toBe(pairs[char]);
+      }
+      expect(stack).toEqual([]);
+    }
+  });
+  it('does not emit reserved WGSL identifiers in exported shaders', () => {
+    const shaders = [...Object.values(kernels), PARTICLE_SHADER, LINE_SHADER].filter((value): value is string => typeof value === 'string');
+    const reserved = /\b(meta|self|super|final|match|macro|typedef|virtual|yield|await|async)\b/g;
+    for (const shader of shaders) expect(shader).not.toMatch(reserved);
+  });
+  it('retains GPU startup after JS default rules and activates GPU on a later DSL preset', async () => {
+    const { adapter } = mockDevice();
+    let resolveAdapter!: (value: typeof adapter) => void;
+    vi.stubGlobal('navigator', { gpu: { requestAdapter: () => new Promise<typeof adapter>(resolve => { resolveAdapter = resolve; }) } });
+    vi.stubGlobal('window', {});
+    const client = new SimClient({ count: 4, computeBackend: 'webgpu' });
+    client.setRules(defaultWorkspace().rules);
+    expect(client.getGpuAccelerator()).toBeNull();
+    resolveAdapter(adapter);
+    await vi.waitFor(() => expect(adapter.requestDevice).toHaveBeenCalled());
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const dsl = PRESETS.find(p => p.id === 'dsl-boids')!;
+    client.loadPreset({ ...dsl, config: { ...dsl.config, count: 16, computeBackend: 'webgpu' } });
+    await vi.waitFor(() => expect(client.getGpuAccelerator()).not.toBeNull());
+    expect(client.getState().snapshot?.activeBackend).toBe('webgpu');
+    expect(client.getState().snapshot?.count).toBe(16);
+    client.setConfig({ count: 4 });
+    expect(client.getState().snapshot?.count).toBe(4);
+    client.dispose();
+  });
+  it('switches DSL GPU to JS CPU and back to DSL GPU while reporting VSync FPS', async () => {
+    const { device } = mockDevice();
+    vi.stubGlobal('window', {});
+    let nextHandle = 0; const frames = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { const id=++nextHandle;frames.set(id,cb);return id; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
+    const client = new SimClient({ count: 4, computeBackend: 'webgpu' });
+    await vi.waitFor(() => expect(client.getGpuAccelerator()).not.toBeNull());
+    const dsl = PRESETS.find(p => p.id === 'dsl-thomas-labyrinth')!;
+    const js = PRESETS.find(p => p.id === 'boids-flocking')!;
+    client.loadPreset({ ...dsl, config: { ...dsl.config, count: 4, computeBackend: 'webgpu' } });
+    expect(client.getGpuAccelerator()).not.toBeNull();
+    await vi.waitFor(() => expect(device.queue.submit).toHaveBeenCalled());
+    await new Promise(resolve => setTimeout(resolve, 0));
+    client.loadPreset({ ...js, config: { ...js.config, count: 4, computeBackend: 'cpu' } });
+    expect(client.getGpuAccelerator()).toBeNull();
+    const beforeDslSubmit = device.queue.submit.mock.calls.length;
+    client.loadPreset({ ...dsl, config: { ...dsl.config, count: 4, computeBackend: 'webgpu' } });
+    expect(client.getGpuAccelerator()).not.toBeNull();
+    await vi.waitFor(() => expect(device.queue.submit.mock.calls.length).toBeGreaterThan(beforeDslSubmit));
+    client.setPlaying(true);
+    const base=performance.now();for (let elapsed=0; elapsed<=128; elapsed+=16) { const item=frames.entries().next().value as [number,FrameRequestCallback] | undefined; if(!item)break;frames.delete(item[0]);item[1](base+elapsed);await Promise.resolve(); }
+    expect(client.getState().snapshot?.fps).toBeGreaterThan(0);
+    client.dispose();
+  });
+  it('keeps WebGPU active when the first RAF overlaps slow seed compilation', async () => {
+    const { device } = mockDevice();
+    (device as any).createComputePipelineAsync = vi.fn(async (descriptor: GPUComputePipelineDescriptor) => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      return (device.createComputePipeline as any)(descriptor);
+    });
+    vi.stubGlobal('window', {});
+    let nextHandle = 0; const frames = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { const id = ++nextHandle; frames.set(id, cb); return id; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
+    const client = new SimClient({ count: 4, computeBackend: 'webgpu' });
+    await vi.waitFor(() => expect(client.getGpuAccelerator()).not.toBeNull());
+    const dsl = PRESETS.find(p => p.id === 'dsl-boids')!;
+    client.setPlaying(true);
+    client.loadPreset({ ...dsl, config: { ...dsl.config, count: 4, computeBackend: 'webgpu' } });
+    const first = frames.entries().next().value as [number, FrameRequestCallback] | undefined;
+    expect(first).toBeDefined();
+    first![1](16);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(client.getState().snapshot?.activeBackend).toBe('webgpu');
+    expect(client.getGpuAccelerator()).not.toBeNull();
+    client.dispose();
+  });
+
+  it('remaps OpenGL clip depth and makes the line pipeline depth compatible', async () => {
+    expect(PARTICLE_SHADER).toContain('clip.z = (clip.z + clip.w) * 0.5');
+    expect(LINE_SHADER).toContain('clip.z = (clip.z + clip.w) * 0.5');
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8, VERTEX: 32 });
+    vi.stubGlobal('GPUTextureUsage', { RENDER_ATTACHMENT: 16 });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    const descriptors: GPURenderPipelineDescriptor[] = [];
+    const device = { createBuffer: () => ({ destroy() {} }), createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createShaderModule: ({ code }: { code: string }) => ({ code }), createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}), createRenderPipelineAsync: async (d: GPURenderPipelineDescriptor) => { descriptors.push(d); return { getBindGroupLayout: () => ({}) }; },
+      createBindGroup: () => ({}), queue: { writeBuffer() {} } } as unknown as GPUDevice;
+    vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
+    const canvas = { getContext: () => ({ configure() {}, getCurrentTexture: () => ({ createView: () => ({}) }) }) } as unknown as HTMLCanvasElement;
+    const renderer = new WebGpuCanvasRenderer(canvas, { getDevice: () => device, getRenderBuffers: () => ({ posMass: {} as GPUBuffer, renderVisuals: {} as GPUBuffer }) } as WebGpuAccelerator, 2);
+    await renderer.ready;
+    expect(descriptors[1].depthStencil).toEqual({ format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' });
+    renderer.dispose();
+  });
+
+  it('refreshes paused GPU state and metrics without advancing the simulation tick', async () => {
+    const { map, dispatch } = mockDevice();
+    const gpu = (await WebGpuAccelerator.tryCreate())!;
+    const w = new SimulationWorld({ count: 4, initialSpeed: 0 }); w.setRules([rule('mem[0] += 1')]);
+    const metrics = vi.fn();
+    expect(await gpu.encodeStepOnly(w, metrics, false, true)).toBe(true);
+    expect(w.tick).toBe(0); expect(metrics).toHaveBeenCalledOnce(); expect(map).toHaveBeenCalledWith(1, 0, 64);
+    expect(dispatch).toHaveBeenCalledTimes(12);
+  });
+
   it('direct frames avoid particle staging maps and sample only 64-byte metrics every 8 frames', async () => {
     const { device, map } = mockDevice();
     const gpu = (await WebGpuAccelerator.tryCreate())!;

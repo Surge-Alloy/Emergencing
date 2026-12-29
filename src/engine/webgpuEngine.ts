@@ -3,7 +3,7 @@ import { MAX_PARTICLES, type WorldConfig } from './types';
 import { MAX_CELLS } from './spatialGrid';
 import type { CompiledRule, SimulationWorld } from './world';
 import { clearGridShader, countGridShader, scanCellsLocalShader, scanBlocksPrefixShader, scanBlocksAddShader, scatterGridShader,
-  globalsStage1Shader, globalsStage2Shader, integrateShader, encodeColorsShader, metricsProbeShader } from './webgpuKernels';
+  globalsStage1Shader, globalsStage2Shader, integrateShader, encodeColorsShader, densityProbeShader, telemetryStatsShader, metricsProbeShader } from './webgpuKernels';
 
 const UNIFORM_BYTES = 384;
 const GLOBAL_OFFSET = 24 * 4;
@@ -18,11 +18,11 @@ export function canRunOnGpu(config: WorldConfig, rules: readonly CompiledRule[])
 }
 
 // The first 96 bytes mirror SimUniforms, including the integration settings
-function packUniforms(world: SimulationWorld, c: WorldConfig, rule?: CompiledRule): ArrayBuffer {
+function packUniforms(world: SimulationWorld, c: WorldConfig, rule?: CompiledRule, forceDisplayOnly = false): ArrayBuffer {
   const data = new ArrayBuffer(UNIFORM_BYTES);
   const uint = new Uint32Array(data), float = new Float32Array(data);
   const { nx, ny, nz } = world.grid, { halfW, halfH, halfD } = c.bounds;
-  const scope = rule?.spec.scope, display = rule?.spec.kind === 'color' ? 1 : 0;
+  const scope = rule?.spec.scope, display = forceDisplayOnly || rule?.spec.kind === 'color' ? 1 : 0;
   uint.set([c.count, c.dim, c.boundary === 'wrap' ? 0 : 1, world.tick + display,
     scope ? scopeMode[scope.mode] : 0, scope?.groupsMask ?? 255, scope?.rangeStart ?? 0, scope?.rangeEnd ?? 0]);
   float.set([c.dt, world.time + display * c.dt, c.spawnLayout === 'grid' ? world.store.gridPitch : c.cellSize,
@@ -43,6 +43,8 @@ function packUniforms(world: SimulationWorld, c: WorldConfig, rule?: CompiledRul
 }
 
 export class WebGpuAccelerator {
+  static initDiagnostic = '';
+  lastDiagnostic = '';
   private lost = false;
   private busy = false;
   private resident?: SimulationWorld;
@@ -57,6 +59,8 @@ export class WebGpuAccelerator {
   private readonly histBins: GPUBuffer;
   private readonly cdf: GPUBuffer;
   private readonly metricsCount: GPUBuffer;
+  private readonly localDensity: GPUBuffer;
+  private readonly colorStatsBuffer: GPUBuffer;
   private metricsMapping: [Promise<void> | undefined, Promise<void> | undefined] = [undefined, undefined];
   private directFrame = 0;
   private readonly pos = new Float32Array(MAX_PARTICLES * 4);
@@ -77,13 +81,18 @@ export class WebGpuAccelerator {
   private colorBindGroup?: GPUBindGroup;
   private metricsPipeline?: GPUComputePipeline;
   private metricsBindGroup?: GPUBindGroup;
+  private densityPipeline?: GPUComputePipeline;
+  private telemetryPipeline?: GPUComputePipeline;
+  private densityBindGroup?: GPUBindGroup;
+  private telemetryBindGroup?: GPUBindGroup;
 
   private constructor(private readonly device: GPUDevice) {
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+    const vtx = typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.VERTEX ?? 0) : 0;
     for (const binding of RULE_BINDINGS) {
       const size = binding === 6 ? MAX_CELLS * 8 : binding === 7 ? MAX_PARTICLES * 16 :
         MAX_PARTICLES * (binding === 5 ? 4 : 16);
-      this.buffers[binding] = device.createBuffer({ size, usage });
+      this.buffers[binding] = device.createBuffer({ size, usage: usage | (binding === 1 ? vtx : 0) });
     }
     this.buffers[11] = device.createBuffer({ size: GLOBAL_STORAGE_BYTES, usage });
     this.staging = device.createBuffer({ size: MAX_PARTICLES * 16 * 5,
@@ -92,7 +101,7 @@ export class WebGpuAccelerator {
     this.buffers[13] = device.createBuffer({ size: 256 * 4, usage });
     this.buffers[14] = device.createBuffer({ size: MAX_PARTICLES * 8, usage });
     this.buffers[15] = device.createBuffer({ size: 256 * 12 * 16, usage });
-    this.renderVisuals = device.createBuffer({ size: MAX_PARTICLES * 16, usage });
+    this.renderVisuals = device.createBuffer({ size: MAX_PARTICLES * 16, usage: usage | vtx });
     this.metricsBuffer = device.createBuffer({ size: 64, usage });
     const metricUsage = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST;
     this.metricsStaging = [device.createBuffer({ size: 64, usage: metricUsage }), device.createBuffer({ size: 64, usage: metricUsage })];
@@ -100,17 +109,20 @@ export class WebGpuAccelerator {
     this.histBins = device.createBuffer({ size: 128 * 4, usage });
     this.cdf = device.createBuffer({ size: 128 * 4, usage });
     this.metricsCount = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.localDensity = device.createBuffer({ size: MAX_PARTICLES * 8, usage });
+    this.colorStatsBuffer = device.createBuffer({ size: 1088, usage });
     device.lost?.then(() => { this.lost = true; this.resident = undefined; this.pipelines.clear(); });
   }
 
   getDevice(): GPUDevice { return this.device; }
+  isBusy(): boolean { return this.busy; }
   getRenderBuffers(): { posMass: GPUBuffer; renderVisuals: GPUBuffer } {
     return { posMass: this.buffers[1], renderVisuals: this.renderVisuals };
   }
 
   /** The render path never maps particle buffers. Metrics are copied only at the requested cadence. */
-  async encodeStepOnly(world: SimulationWorld, onMetrics?: (values: Float32Array) => void, advanceTick = true): Promise<boolean> {
-    if (this.busy) return false;
+  async encodeStepOnly(world: SimulationWorld, onMetrics?: (values: Float32Array) => void, advanceTick = true, forceMetrics = false): Promise<boolean> {
+    if (this.busy) return true;
     const c = world.getConfig(), rules = world.compiledRules.filter(r => r.spec.enabled);
     if (!c.count || world.hasEnabledJs || world.hasCompileFailure || !canRunOnGpu(c, rules)) return false;
     this.busy = true;
@@ -118,18 +130,40 @@ export class WebGpuAccelerator {
       const pipelines: GPUComputePipeline[] = [];
       for (const r of rules) {
         const pipeline = await this.pipeline(r.transpiledWgsl!);
-        if (!pipeline) return false;
+        if (!pipeline) { this.lastDiagnostic = this.lastDiagnostic || 'WebGPU 规则编译失败 / CPU 运行'; return false; }
         pipelines.push(pipeline);
       }
       world.grid.configure(c.cellSize, c.dim, c.boundary, c.bounds);
       world.ctx.prepareGlobals(c.dim);
       this.upload(world);
-      const encoder = this.device.createCommandEncoder();
-      this.encodeCompute(encoder, world, c, rules, pipelines, false);
-      await this.encodeColors(encoder, world, c);
-      await this.encodeMetrics(encoder, c);
+      this.densityPipeline ??= await this.compile(densityProbeShader, 'densityProbe');
+      this.telemetryPipeline ??= await this.compile(telemetryStatsShader, 'telemetryStats');
+      this.encodeColorsPipeline ??= await this.compile(encodeColorsShader, 'encodeColors');
       const slot = this.directFrame % 2;
-      const shouldRead = (this.directFrame + 1) % 8 === 0;
+      const shouldRead = forceMetrics || (advanceTick && (this.directFrame + 1) % 8 === 0);
+      const needDensity = shouldRead || c.colorMode === 'density';
+      const needStats = shouldRead || c.colorMode === 'speed' || c.colorMode === 'density';
+      const encoder = this.device.createCommandEncoder();
+      if (advanceTick) {
+        this.encodeCompute(encoder, world, c, rules, pipelines, false);
+        if (needDensity && !rules.some(r => r.spec.kind === 'color')) {
+          const postGridUniform = this.uniform(rules.length + 1, packUniforms(world, c, undefined, true));
+          this.encodeGrid(encoder, world, c, postGridUniform);
+        }
+      } else {
+        const base = this.uniform(0, packUniforms(world, c));
+        this.encodeGrid(encoder, world, c, base);
+        if (rules.length > 0) {
+          this.dispatch(encoder, this.globalsStage1Pipeline, base, [1, 2, 5, 15], c.count, 256);
+          this.dispatch(encoder, this.globalsStage2Pipeline, base, [6, 11, 15], 256, 256);
+          for (let i = 0; i < rules.length; i++) {
+            const ruleUniform = this.uniform(i + 1, packUniforms(world, c, rules[i], true));
+            encoder.copyBufferToBuffer(this.buffers[11], 0, ruleUniform, GLOBAL_OFFSET, GLOBAL_BYTES);
+            this.dispatch(encoder, pipelines[i], ruleUniform, RULE_BINDINGS, c.count);
+          }
+        }
+      }
+      await this.encodePost(encoder, world, c, this.uniforms[0], needDensity, needStats);
       if (shouldRead && !this.metricsMapping[slot]) {
         encoder.copyBufferToBuffer(this.metricsBuffer, 0, this.metricsStaging[slot], 0, 64);
       }
@@ -144,12 +178,58 @@ export class WebGpuAccelerator {
         }).catch(() => { this.metricsMapping[slot] = undefined; });
         this.metricsMapping[slot] = pending;
       }
-      this.directFrame++;
+      if (advanceTick) this.directFrame++;
       this.resident = world;
       this.revision = world.hostRevision;
       if (advanceTick) { world.tick++; world.time += c.dt; }
+      this.lastDiagnostic = '';
       return true;
+    } catch (err) {
+      const detail = (err instanceof Error ? err.message : String(err)).replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/').replace(/\.+$/g, '').slice(0, 140);
+      this.lastDiagnostic = 'WebGPU 后处理编译或执行失败 / ' + detail;
+      return false;
     } finally { this.busy = false; }
+  }
+
+  private encodeGrid(encoder: GPUCommandEncoder, world: SimulationWorld, c: WorldConfig, uniform: GPUBuffer): void {
+    const cells = world.grid.nx * world.grid.ny * world.grid.nz;
+    this.dispatch(encoder, this.clearGridPipeline, uniform, [6, 8, 9, 10, 12, 13], Math.max(c.count, cells, 256), 256);
+    this.dispatch(encoder, this.countGridPipeline, uniform, [1, 12, 14], c.count);
+    this.dispatch(encoder, this.scanCellsLocalPipeline, uniform, [6, 12, 13], cells, 256);
+    this.dispatch(encoder, this.scanBlocksPrefixPipeline, uniform, [13], 256, 256);
+    this.dispatch(encoder, this.scanBlocksAddPipeline, uniform, [6, 13], cells, 256);
+    this.dispatch(encoder, this.scatterGridPipeline, uniform, [1, 6, 7, 14], c.count);
+  }
+
+  private async encodePost(encoder: GPUCommandEncoder, world: SimulationWorld, c: WorldConfig, base: GPUBuffer, needDensity: boolean, needStats: boolean): Promise<void> {
+    this.densityBindGroup ??= this.device.createBindGroup({ layout: this.densityPipeline!.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: base } }, { binding: 1, resource: { buffer: this.buffers[1] } },
+      { binding: 6, resource: { buffer: this.buffers[6] } }, { binding: 7, resource: { buffer: this.buffers[7] } },
+      { binding: 16, resource: { buffer: this.localDensity } },
+    ] });
+    const colors = c.groups.slice(0, 8); const bytes = new ArrayBuffer(144); const u = new Uint32Array(bytes); const f = new Float32Array(bytes);
+    u[0] = c.colorMode === 'speed' ? 1 : c.colorMode === 'density' ? 2 : c.colorMode === 'rule' ? 3 : 0; u[1] = c.count; u[2] = colors.length;
+    for (let i = 0; i < 8; i++) { const hex = colors[i]?.color ?? '#ffffff'; const n = Number.parseInt(hex.slice(1), 16) || 0xffffff; f[4+i*4]=((n>>16)&255)/255; f[5+i*4]=((n>>8)&255)/255; f[6+i*4]=(n&255)/255; f[7+i*4]=1; }
+    this.device.queue.writeBuffer(this.colorUniform, 0, bytes);
+    this.telemetryBindGroup ??= this.device.createBindGroup({ layout: this.telemetryPipeline!.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: base } }, { binding: 2, resource: { buffer: this.buffers[2] } },
+      { binding: 6, resource: { buffer: this.buffers[6] } }, { binding: 16, resource: { buffer: this.localDensity } },
+      { binding: 18, resource: { buffer: this.colorUniform } }, { binding: 19, resource: { buffer: this.metricsBuffer } },
+      { binding: 20, resource: { buffer: this.colorStatsBuffer } },
+    ] });
+    this.colorBindGroup ??= this.device.createBindGroup({ layout: this.encodeColorsPipeline!.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: this.colorUniform } }, { binding: 2, resource: { buffer: this.buffers[2] } },
+      { binding: 5, resource: { buffer: this.buffers[5] } }, { binding: 10, resource: { buffer: this.buffers[10] } },
+      { binding: 16, resource: { buffer: this.localDensity } }, { binding: 17, resource: { buffer: this.renderVisuals } },
+      { binding: 20, resource: { buffer: this.colorStatsBuffer } },
+    ] });
+    if (needDensity) {
+      const pass = encoder.beginComputePass(); pass.setPipeline(this.densityPipeline!); pass.setBindGroup(0, this.densityBindGroup); pass.dispatchWorkgroups(Math.ceil(c.count/64)); pass.end();
+    }
+    if (needStats) {
+      const pass = encoder.beginComputePass(); pass.setPipeline(this.telemetryPipeline!); pass.setBindGroup(0, this.telemetryBindGroup); pass.dispatchWorkgroups(1); pass.end();
+    }
+    const pass = encoder.beginComputePass(); pass.setPipeline(this.encodeColorsPipeline!); pass.setBindGroup(0, this.colorBindGroup); pass.dispatchWorkgroups(Math.ceil(c.count/64)); pass.end();
   }
   async stepDirect(world: SimulationWorld, onMetrics?: (values: Float32Array) => void): Promise<boolean> {
     return this.encodeStepOnly(world, onMetrics);
@@ -159,7 +239,10 @@ export class WebGpuAccelerator {
   async syncToHost(world: SimulationWorld): Promise<void> {
     if (!this.resident) return;
     const size = world.getConfig().count * 16;
-    const encoder = this.device.createCommandEncoder();
+    this.densityPipeline ??= await this.compile(densityProbeShader, 'densityProbe');
+      this.telemetryPipeline ??= await this.compile(telemetryStatsShader, 'telemetryStats');
+      this.encodeColorsPipeline ??= await this.compile(encodeColorsShader, 'encodeColors');
+      const encoder = this.device.createCommandEncoder();
     [1, 2, 3, 10].forEach((binding, i) => encoder.copyBufferToBuffer(this.buffers[binding], 0, this.staging, size * i, size));
     encoder.copyBufferToBuffer(this.renderVisuals, 0, this.staging, size * 4, size);
     this.device.queue.submit([encoder.finish()]);
@@ -176,29 +259,34 @@ export class WebGpuAccelerator {
   }
 
   static async tryCreate(): Promise<WebGpuAccelerator | null> {
+    WebGpuAccelerator.initDiagnostic = '';
     let device: GPUDevice | undefined;
     try {
       if (typeof navigator === 'undefined' || !('gpu' in navigator) || !navigator.gpu) return null;
-      const adapter = await navigator.gpu.requestAdapter();
-      if (!adapter || adapter.limits?.maxStorageBuffersPerShaderStage < 10) return null;
+      const adapter = (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })) ?? (await navigator.gpu.requestAdapter());
+      if (!adapter) { WebGpuAccelerator.initDiagnostic = '未检出可用 WebGPU 适配器 / CPU 运行'; return null; }
+      if (adapter.limits?.maxStorageBuffersPerShaderStage < 10) { WebGpuAccelerator.initDiagnostic = 'WebGPU 存储缓冲上限不足 / CPU 运行'; return null; }
       device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 10 } });
       const gpu = new WebGpuAccelerator(device);
       [gpu.clearGridPipeline, gpu.countGridPipeline, gpu.scanCellsLocalPipeline, gpu.scanBlocksPrefixPipeline, gpu.scanBlocksAddPipeline,
         gpu.scatterGridPipeline, gpu.integratePipeline, gpu.globalsStage1Pipeline, gpu.globalsStage2Pipeline] =
         await Promise.all([clearGridShader, countGridShader, scanCellsLocalShader, scanBlocksPrefixShader, scanBlocksAddShader,
-          scatterGridShader, integrateShader, globalsStage1Shader, globalsStage2Shader].map(code => gpu.compile(code)));
+          scatterGridShader, integrateShader, globalsStage1Shader, globalsStage2Shader].map((code, i) => gpu.compile(code, ['clearGrid', 'countGrid', 'scanCellsLocal', 'scanBlocksPrefix', 'scanBlocksAdd', 'scatterGrid', 'integrate', 'globalsStage1', 'globalsStage2'][i])));
       if (gpu.lost) return null;
       return gpu;
-    } catch {
+    } catch (err) {
+      const detail = (err instanceof Error ? err.message : String(err)).replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/').replace(/\.+$/g, '').slice(0, 140);
+      WebGpuAccelerator.initDiagnostic = 'WebGPU 初始化失败 / ' + detail;
       device?.destroy?.();
       return null;
     }
   }
 
-  private async compile(code: string): Promise<GPUComputePipeline> {
+  private async compile(code: string, label = 'shader'): Promise<GPUComputePipeline> {
     const module = this.device.createShaderModule({ code });
     const info = await module.getCompilationInfo?.();
-    if (info?.messages.some(m => m.type === 'error')) throw new Error('WebGPU 着色器编译失败');
+    const errMsg = info?.messages.find(m => m.type === 'error');
+    if (errMsg) throw new Error('[' + label + ' L' + errMsg.lineNum + '] ' + errMsg.message);
     const descriptor: GPUComputePipelineDescriptor = { layout: 'auto', compute: { module, entryPoint: 'main' } };
     return this.device.createComputePipelineAsync?.(descriptor) ?? this.device.createComputePipeline(descriptor);
   }
@@ -206,7 +294,7 @@ export class WebGpuAccelerator {
   private async pipeline(code: string): Promise<GPUComputePipeline | null> {
     if (this.pipelines.has(code)) return this.pipelines.get(code)!;
     let result: GPUComputePipeline | null;
-    try { result = await this.compile(code); } catch { result = null; }
+    try { result = await this.compile(code, 'rule'); } catch (err) { this.lastDiagnostic = (err instanceof Error ? err.message : String(err)).replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/').replace(/\\.+$/g, '').slice(0, 140); result = null; }
     // Keep live editing from retaining every old source and pipeline
     if (this.pipelines.size >= 64) this.pipelines.delete(this.pipelines.keys().next().value!);
     this.pipelines.set(code, result);
@@ -313,12 +401,12 @@ export class WebGpuAccelerator {
       f[6 + i * 4] = ((n >> 16) & 255) / 255; f[7 + i * 4] = ((n >> 8) & 255) / 255; f[8 + i * 4] = (n & 255) / 255; f[9 + i * 4] = 1;
     }
     this.device.queue.writeBuffer(this.colorUniform, 0, bytes);
-    const group = this.colorBindGroup ??= this.device.createBindGroup({ layout: this.encodeColorsPipeline.getBindGroupLayout(0), entries: [
+    const group = this.colorBindGroup ??= this.device.createBindGroup({ layout: this.encodeColorsPipeline!.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: this.colorUniform } }, { binding: 1, resource: { buffer: this.buffers[1] } },
       { binding: 2, resource: { buffer: this.buffers[2] } }, { binding: 5, resource: { buffer: this.buffers[5] } },
       { binding: 10, resource: { buffer: this.buffers[10] } }, { binding: 17, resource: { buffer: this.renderVisuals } },
     ] });
-    const pass = encoder.beginComputePass(); pass.setPipeline(this.encodeColorsPipeline); pass.setBindGroup(0, group);
+    const pass = encoder.beginComputePass(); pass.setPipeline(this.encodeColorsPipeline!); pass.setBindGroup(0, group);
     pass.dispatchWorkgroups(Math.ceil(c.count / 64)); pass.end();
   }
 
@@ -391,3 +479,10 @@ export class WebGpuAccelerator {
     } finally { this.busy = false; }
   }
 }
+
+
+
+
+
+
+

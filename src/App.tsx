@@ -136,7 +136,7 @@ export default function App() {
           <span className="muted">同步双缓冲规则引擎</span></div>
         {storageWarning && <div className="storage-warning" role="status">{storageWarning}</div>}
         <div className="viewport-content"><ErrorBoundary label="视口"><ViewportCanvas renderStyle={state.config.renderStyle} snapshot={state.snapshot} dim={state.config.dim} bounds={state.config.bounds}
-          accelerator={clientRef.current?.getGpuAccelerator()}
+          accelerator={state.gpu}
           onBoxSelectRect={(rect, project, additive) => clientRef.current?.selectParticlesInRect(rect, project, additive) ?? Promise.resolve([])}
           onBoxSelect={(ids, additive) => run(client => client.selectParticles(ids, additive))}
           onClearSelection={() => run(client => client.clearSelection())} /></ErrorBoundary></div>

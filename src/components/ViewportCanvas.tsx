@@ -88,8 +88,8 @@ export function writeInstancePositions(matrixArray: Float32Array, positions: Flo
 export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, onBoxSelect, onClearSelection, accelerator, onBoxSelectRect }: ViewportCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const marqueeRef = useRef<HTMLDivElement>(null);
-  const latest = useRef({ snapshot, onBoxSelect, onClearSelection });
-  latest.current = { snapshot, onBoxSelect, onClearSelection };
+  const latest = useRef({ snapshot, onBoxSelect, onClearSelection, onBoxSelectRect });
+  latest.current = { snapshot, onBoxSelect, onClearSelection, onBoxSelectRect };
   const resetCameraRef = useRef<() => void>(() => {});
   const [error, setError] = useState<string | null>(null);
   const { halfW, halfH, halfD } = bounds;
@@ -112,22 +112,24 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
         camera.up.set(0, 1, 0);
         const controls = dim === 3 ? new OrbitControls(perspective, canvas) : null;
         if (controls) { controls.enableDamping = true; controls.dampingFactor = 0.08; }
-        let width = 1, height = 1;
-        const fit = (): void => {
+        let width = 1, height = 1, panX = 0, panY = 0, shiftHeld = false;
+        const updateOrtho = (): void => { const aspect = width / height; const viewH = Math.max(halfH * 2, halfW * 2 / aspect) * 1.12; orthographic.left = -viewH * aspect / 2; orthographic.right = viewH * aspect / 2; orthographic.top = viewH / 2; orthographic.bottom = -viewH / 2; orthographic.position.set(panX, panY, 1000); orthographic.lookAt(panX, panY, 0); orthographic.updateProjectionMatrix(); };
+        const fitCamera = (): void => {
           const radius = Math.hypot(halfW, halfH, halfD);
-          if (dim === 2) { orthographic.left = -halfW * 1.12; orthographic.right = halfW * 1.12; orthographic.top = halfH * 1.12; orthographic.bottom = -halfH * 1.12; orthographic.position.set(0, 0, 1000); orthographic.lookAt(0, 0, 0); orthographic.updateProjectionMatrix(); }
-          else { perspective.position.set(0.8, 0.6, 1).normalize().multiplyScalar(radius * 2.4); perspective.lookAt(0, 0, 0); perspective.updateProjectionMatrix(); controls?.target.set(0, 0, 0); controls?.update(); }
+          if (dim === 2) { panX = 0; panY = 0; orthographic.zoom = 1; updateOrtho(); }
+          else { if (controls) { controls.enableDamping = false; controls.update(); controls.enableDamping = true; } const vertical = THREE.MathUtils.degToRad(perspective.fov) / 2; const angle = Math.min(vertical, Math.atan(Math.tan(vertical) * width / height)); const distance = radius / Math.sin(angle) * 1.12; perspective.position.set(0.8, 0.6, 1).normalize().multiplyScalar(distance); perspective.near = Math.max(0.1, distance / 1000); perspective.far = distance * 8 + radius * 2; perspective.lookAt(0, 0, 0); perspective.updateProjectionMatrix(); controls?.target.set(0, 0, 0); if (controls) { controls.minDistance = Math.max(5, radius * 0.05); controls.maxDistance = distance * 6; controls.update(); } }
           camera.updateMatrixWorld();
         };
-        resetCameraRef.current = fit;
-        let nativeFrame = 0, activeNative = true;
+        resetCameraRef.current = fitCamera;
+        let nativeFrame = 0, nativeFallbackTimer: ReturnType<typeof setTimeout> | undefined, lastDrawAt = 0, activeNative = true;
         const resizeNative = (): void => {
           const rect = container.getBoundingClientRect();
           width = Math.max(1, rect.width); height = Math.max(1, rect.height);
           nativeRenderer.resize(rect.width, rect.height, Math.min(window.devicePixelRatio || 1, 2));
-          perspective.aspect = width / height; perspective.updateProjectionMatrix(); fit();
+          perspective.aspect = width / height; perspective.updateProjectionMatrix(); updateOrtho(); camera.updateMatrixWorld();
         };
         resizeNative();
+        fitCamera();
         const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resizeNative) : null;
         observer?.observe(container);
         const drawNative = (): void => {
@@ -135,17 +137,31 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
           controls?.update(); camera.updateMatrixWorld();
           nativeRenderer.setCamera({ viewMatrix: new Float32Array(camera.matrixWorldInverse.elements), projectionMatrix: new Float32Array(camera.projectionMatrix.elements), dim, renderStyle });
           nativeRenderer.render(latest.current.snapshot?.count ?? 0);
-          nativeFrame = requestAnimationFrame(drawNative);
+          lastDrawAt = performance.now();
+          scheduleDraw();
         };
-        let drag: { x: number; y: number } | null = null;
+        const scheduleDraw = (): void => {
+          if (!activeNative) return;
+          if (nativeFrame) cancelAnimationFrame(nativeFrame);
+          if (nativeFallbackTimer !== undefined) clearTimeout(nativeFallbackTimer);
+          nativeFrame = requestAnimationFrame(drawNative);
+          nativeFallbackTimer = setTimeout(() => {
+            nativeFallbackTimer = undefined;
+            if (activeNative) drawNative();
+          }, 24);
+        };
+        let drag: { x: number; y: number; lastX: number; lastY: number; select: boolean } | null = null;
         const point = (event: PointerEvent) => { const rect = canvas.getBoundingClientRect(); return { x: event.clientX - rect.left, y: event.clientY - rect.top }; };
-        const down = (event: PointerEvent): void => { if (event.button === 0 && event.shiftKey) { drag = point(event); canvas.setPointerCapture(event.pointerId); marquee && (marquee.style.display = 'block'); event.preventDefault(); } };
-        const move = (event: PointerEvent): void => { if (!drag) return; const p = point(event); Object.assign(marquee.style, { left: `${Math.min(drag.x, p.x)}px`, top: `${Math.min(drag.y, p.y)}px`, width: `${Math.abs(p.x - drag.x)}px`, height: `${Math.abs(p.y - drag.y)}px` }); };
-        const up = (event: PointerEvent): void => { if (!drag) return; const start = drag; const end = point(event); drag = null; marquee && (marquee.style.display = 'none'); const project = (x: number, y: number, z: number) => { const v = new THREE.Vector3(x, y, z).project(camera); return { sx: (v.x + 1) * width / 2, sy: (1 - v.y) * height / 2, visible: v.z >= -1 && v.z <= 1 }; }; void onBoxSelectRect?.({ minX: start.x, minY: start.y, maxX: end.x, maxY: end.y }, project, event.ctrlKey || event.metaKey); };
-        canvas.addEventListener('pointerdown', down, true); canvas.addEventListener('pointermove', move, true); canvas.addEventListener('pointerup', up, true);
-        void nativeRenderer.ready.then(drawNative).catch(() => setError('[WebGPU 渲染异常] 画面更新已中止'));
-        return () => { activeNative = false; cancelAnimationFrame(nativeFrame); observer?.disconnect(); controls?.dispose(); canvas.removeEventListener('pointerdown', down, true); canvas.removeEventListener('pointermove', move, true); canvas.removeEventListener('pointerup', up, true); nativeRenderer.dispose(); canvas.remove(); };
-      } catch { setError('[WebGPU 渲染异常] 画面更新已中止'); }
+        const down = (event: PointerEvent): void => { if (event.button !== 0) return; shiftHeld = event.shiftKey; if (shiftHeld || dim === 2) { const p = point(event); drag = { ...p, lastX: p.x, lastY: p.y, select: shiftHeld }; if (controls) controls.enabled = false; canvas.setPointerCapture(event.pointerId); event.preventDefault(); if (shiftHeld) marquee.style.display = 'block'; } };
+        const move = (event: PointerEvent): void => { if (!drag) return; const p = point(event); if (drag.select) Object.assign(marquee.style, { left: `${Math.min(drag.x, p.x)}px`, top: `${Math.min(drag.y, p.y)}px`, width: `${Math.abs(p.x - drag.x)}px`, height: `${Math.abs(p.y - drag.y)}px` }); else { panX -= (p.x-drag.lastX)*(orthographic.right-orthographic.left)/width/orthographic.zoom; panY += (p.y-drag.lastY)*(orthographic.top-orthographic.bottom)/height/orthographic.zoom; updateOrtho(); } drag.lastX=p.x;drag.lastY=p.y; };
+        const up = (event: PointerEvent): void => { if (!drag) return; const start = drag; const end = point(event); drag = null; marquee.style.display = 'none'; if (controls) controls.enabled = !shiftHeld; if (!start.select) return; const project = (x: number, y: number, z: number) => { const v3 = new THREE.Vector3(x,y,z); const view = v3.clone().applyMatrix4(camera.matrixWorldInverse); const v = v3.project(camera); return { sx: (v.x+1)*width/2, sy: (1-v.y)*height/2, visible: view.z < 0 && v.z >= -1 && v.z <= 1 }; }; void latest.current.onBoxSelectRect?.({ minX:start.x,minY:start.y,maxX:end.x,maxY:end.y }, project, event.ctrlKey || event.metaKey); };
+        const wheel = (event: WheelEvent): void => { if (dim !== 2) return; event.preventDefault(); orthographic.zoom = THREE.MathUtils.clamp(orthographic.zoom*Math.exp(-event.deltaY*0.001),0.25,6); orthographic.updateProjectionMatrix(); };
+        const keyDown = (event: KeyboardEvent): void => { if(event.key==='Shift'){shiftHeld=true;if(controls)controls.enabled=false;} if(event.key==='Escape')latest.current.onClearSelection?.(); };
+        const keyUp = (event: KeyboardEvent): void => { if(event.key==='Shift'){shiftHeld=false;if(controls)controls.enabled=!drag;} };
+        canvas.addEventListener('pointerdown', down, true); canvas.addEventListener('pointermove', move, true); canvas.addEventListener('pointerup', up, true); canvas.addEventListener('wheel',wheel,{passive:false}); canvas.addEventListener('dblclick',fitCamera); window.addEventListener('keydown',keyDown);window.addEventListener('keyup',keyUp);
+        void nativeRenderer.ready.then(() => { scheduleDraw(); }).catch(err => { if (activeNative) { const detail = (err instanceof Error ? err.message : String(err)).replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/').replace(/\.+$/g, '').slice(0, 120); setError('[WebGPU 渲染异常] ' + (detail || '画面更新已中止')); } });
+        return () => { activeNative = false; cancelAnimationFrame(nativeFrame); if (nativeFallbackTimer !== undefined) clearTimeout(nativeFallbackTimer); observer?.disconnect(); controls?.dispose(); canvas.removeEventListener('pointerdown', down, true); canvas.removeEventListener('pointermove', move, true); canvas.removeEventListener('pointerup', up, true);canvas.removeEventListener('wheel',wheel);canvas.removeEventListener('dblclick',fitCamera);window.removeEventListener('keydown',keyDown);window.removeEventListener('keyup',keyUp); nativeRenderer.dispose(); canvas.remove(); };
+      } catch (err) { const detail = (err instanceof Error ? err.message : String(err)).replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/').replace(/\.+$/g, '').slice(0, 120); setError('[WebGPU 渲染异常] ' + (detail || '画面更新已中止')); return; }
     }
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -396,7 +412,7 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
       canvas.remove();
       resetCameraRef.current = () => {};
     };
-  }, [dim, halfW, halfH, halfD, renderStyle]);
+  }, [accelerator, dim, halfW, halfH, halfD, renderStyle]);
 
   return (
     <div ref={containerRef} tabIndex={0} role="region" aria-label="粒子仿真视口"
@@ -417,3 +433,4 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
 }
 
 export default ViewportCanvas;
+
