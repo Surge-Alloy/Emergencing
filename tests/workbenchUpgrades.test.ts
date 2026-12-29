@@ -124,6 +124,28 @@ describe('new workbench controls', () => {
 });
 
 describe('application import, export and paused display round trips', () => {
+  it('adds native motion and color templates without switching an all-DSL workspace to JS', async () => {
+    const w = defaultWorkspace();
+    w.config.count = 12;
+    w.rules = PRESETS.find(p => p.id === 'dsl-boids')!.rules;
+    saved.set(WORKSPACE_KEY, JSON.stringify(w));
+    await act(() => root.render(createElement(App)));
+    await click('[暂停]');
+    await click('[单步]');
+    const frame = () => host.querySelector<HTMLElement>('[data-testid="live-frame"]')!;
+    const positions = frame().dataset.positions;
+    await click('[+ 新增运动规则]');
+    await click('[+ 新增颜色规则]');
+    const workspace = parseWorkspace(saved.get(WORKSPACE_KEY)!)!;
+    expect(workspace.rules.slice(-2)).toMatchObject([
+      { language: 'dsl', kind: 'motion', code: NEW_DSL_RULE_CODE },
+      { language: 'dsl', kind: 'color', code: NEW_DSL_COLOR_RULE_CODE },
+    ]);
+    expect(workspace.config.colorMode).toBe('rule');
+    expect(frame().dataset.tick).toBe('1');
+    expect(frame().dataset.positions).toBe(positions);
+  });
+
   it('creates usable DSL motion and color rules through the actual App while paused', async () => {
     const w = defaultWorkspace(); w.config.count = 12; saved.set(WORKSPACE_KEY, JSON.stringify(w));
     await act(() => root.render(createElement(App)));

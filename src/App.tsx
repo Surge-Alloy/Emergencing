@@ -7,7 +7,7 @@ import { PRESETS } from './presets/presets';
 import { TopBar } from './components/TopBar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ViewportCanvas } from './components/ViewportCanvas';
-import { RuleWorkbench, NEW_RULE_CODE, NEW_COLOR_RULE_CODE } from './components/RuleWorkbench';
+import { RuleWorkbench, NEW_RULE_CODE, NEW_COLOR_RULE_CODE, NEW_DSL_RULE_CODE, NEW_DSL_COLOR_RULE_CODE } from './components/RuleWorkbench';
 import { MetricsPanel } from './components/MetricsPanel';
 import {
   DevicePerformanceGuard,
@@ -17,13 +17,19 @@ import {
 } from './components/DevicePerformanceGuard';
 import { defaultWorkspace, randomSubset, readWorkspace, WORKSPACE_KEY } from './workspace';
 
+const IGPU_DISMISSED = 'emergencing:igpu-tip-dismissed';
+
 export default function App() {
+  const [igpuDismissed, setIgpuDismissed] = useState(() => {
+    try { return sessionStorage.getItem(IGPU_DISMISSED) === '1'; } catch { return false; }
+  });
   const [initial] = useState(readWorkspace);
   const [perfCheck, setPerfCheck] = useState(probeCurrentDevice);
   const [customPresets, setCustomPresets] = useState(initial.customPresets);
   const [presetId, setPresetId] = useState(initial.presetId);
   const [workspaceEpoch, setWorkspaceEpoch] = useState(0);
   const [state, setState] = useState<ReturnType<SimClient['getState']>>({
+    overloadAlert: null, overloadProtectionEnabled: true,
     config: initial.config, rules: initial.rules, playing: !perfCheck.lowPerformance, snapshot: null, paramSpecs: {}, gpu: null,
   });
   const [storageWarning, setStorageWarning] = useState('');
@@ -84,11 +90,12 @@ export default function App() {
   };
   const onAddRule = (kind: RuleKind = 'motion') => run(client => {
     const rules = client.getState().rules;
+    const useDsl = rules.length > 0 && rules.every(r => r.language === 'dsl');
     const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     client.setRules([...rules, { id: `custom-${id}`, name: kind === 'color' ? '自定义颜色规则' : '自定义运动规则', enabled: true, kind,
-      language: 'js', scope: { mode: 'all', groupsMask: 255, rangeStart: 0, rangeEnd: Math.max(0, state.config.count - 1) },
-      code: kind === 'color' ? NEW_COLOR_RULE_CODE : NEW_RULE_CODE, paramValues: {} }]);
+      language: useDsl ? 'dsl' : 'js', scope: { mode: 'all', groupsMask: 255, rangeStart: 0, rangeEnd: Math.max(0, state.config.count - 1) },
+      code: kind === 'color' ? (useDsl ? NEW_DSL_COLOR_RULE_CODE : NEW_COLOR_RULE_CODE) : (useDsl ? NEW_DSL_RULE_CODE : NEW_RULE_CODE), paramValues: {} }]);
     if (kind === 'color') client.setConfig({ colorMode: 'rule' });
   });
 
@@ -134,6 +141,21 @@ export default function App() {
       <div className="viewport-shell">
         <div className="viewport-heading"><span className="status-light" /><span>[实时场域] {state.config.dim}D / Y轴向上</span>
           <span className="muted">同步双缓冲规则引擎</span></div>
+        {state.overloadAlert && <div className="overload-banner" role="alert">
+          <span>{state.overloadAlert}</span>
+          <button type="button" className="primary" onClick={() => run(c => c.resumeFromOverload(false))}>[继续演算]</button>
+          {state.config.count > 600 && <button type="button" onClick={() => run(c => c.resumeFromOverload(true))}>[粒子减半并继续]</button>}
+          <button type="button" onClick={() => run(c => { c.setOverloadProtection(false); c.setPlaying(true); })}>[本次忽略过载保护]</button>
+          <button type="button" onClick={() => run(c => c.dismissOverloadAlert())}>[关闭提示]</button>
+        </div>}
+        {state.snapshot?.activeBackend === 'webgpu' && state.snapshot.gpuIntegrated && !igpuDismissed &&
+          <div className="igpu-banner" role="status">
+            <span>[集显运行提示] 当前 WebGPU 绑定在集成显卡{state.snapshot.gpuAdapter && ' (' + state.snapshot.gpuAdapter + ')'} / 可在 Windows 设置 -&gt; 系统 -&gt; 屏幕 -&gt; 显示卡 将浏览器设为高性能独显后输入 edge://restart 或 chrome://restart 重启浏览器切换独显</span>
+            <button type="button" onClick={() => {
+              try { sessionStorage.setItem(IGPU_DISMISSED, '1'); } catch { /* 会话存储不可用 */ }
+              setIgpuDismissed(true);
+            }}>[知道了]</button>
+          </div>}
         {storageWarning && <div className="storage-warning" role="status">{storageWarning}</div>}
         <div className="viewport-content"><ErrorBoundary label="视口"><ViewportCanvas renderStyle={state.config.renderStyle} snapshot={state.snapshot} dim={state.config.dim} bounds={state.config.bounds}
           accelerator={state.gpu}

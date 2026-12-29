@@ -85,6 +85,8 @@ export interface EmergenceMetrics {
 export interface FrameSnapshot {
   activeBackend?: ActiveBackend;
   backendNote?: string;
+  gpuAdapter?: string;
+  gpuIntegrated?: boolean;
   tick: number;
   dim: Dimension;
   count: number;

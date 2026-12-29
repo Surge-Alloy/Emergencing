@@ -207,6 +207,33 @@ async function snapshotMessage() {
 }
 
 describe('Worker watchdog and protocol', () => {
+  it('pauses sustained slow snapshots without restarting the worker or counting hidden time', async () => {
+    vi.useFakeTimers(); ControlledWorker.instances = []; vi.stubGlobal('Worker', ControlledWorker);
+    const visibility = { hidden: true };
+    vi.stubGlobal('document', visibility);
+    const client = new SimClient({ count: 2 });
+    const worker = ControlledWorker.instances[0], message = await snapshotMessage();
+    const frame = () => {
+      vi.advanceTimersByTime(250);
+      message.snapshot.tick++;
+      worker.reply(message);
+    };
+    try {
+      client.setPlaying(true);
+      for (let i = 0; i < 14; i++) frame();
+      expect(client.getState().playing).toBe(true);
+      visibility.hidden = false;
+      for (let i = 0; i < 10; i++) frame();
+      expect(client.getState().playing).toBe(true);
+      frame();
+      expect(client.getState()).toMatchObject({ playing: false, snapshot: { tick: 25 } });
+      expect(client.getState().overloadAlert).toContain('4 FPS');
+      expect(worker.messages.at(-1)).toEqual({ type: 'setPlaying', playing: false });
+      expect(worker.terminate).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { client.dispose(); }
+  });
+
   it('transfers snapshot arrays using structured clone', async () => {
     const message = await snapshotMessage();
     const received = structuredClone(message, { transfer: [message.snapshot.positions.buffer, message.snapshot.colors.buffer, message.snapshot.scales.buffer] });

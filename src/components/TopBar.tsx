@@ -87,7 +87,8 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
     {fileWarning && <div className="file-warning" role="alert">{fileWarning}</div>}
     <output className="telemetry" aria-label="实时状态">
       步数 {snapshot?.tick ?? 0} | 粒子 {snapshot?.count ?? config.count} | {Math.round(snapshot?.fps ?? 0)} FPS | 已选 {snapshot?.selectedCount ?? 0}
-      {snapshot?.activeBackend && <span title={snapshot.backendNote}> | {snapshot.activeBackend === 'webgpu' ? 'WebGPU' : 'CPU'}</span>}
+      {snapshot?.activeBackend && <span title={snapshot.backendNote}> | {snapshot.activeBackend !== 'webgpu' ? 'CPU' :
+        !snapshot.gpuAdapter ? 'WebGPU' : snapshot.gpuIntegrated ? 'WebGPU [集显: ' + snapshot.gpuAdapter + ']' : 'WebGPU (' + snapshot.gpuAdapter + ')'}</span>}
     </output>
   </header>;
 }

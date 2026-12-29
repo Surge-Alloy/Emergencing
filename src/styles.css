@@ -50,6 +50,16 @@ input[type='range']::-moz-range-thumb { width: 8px; height: 12px; border: 1px so
 .viewport-shell { min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .viewport-heading { height: 33px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid var(--border); font-size: 10px; }
 .viewport-heading > .muted { margin-left: auto; }
+.telemetry { overflow-wrap: anywhere; }
+.igpu-banner, .overload-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 14px;
+  line-height: 1.55; overflow: auto; max-height: 35%; overflow-wrap: anywhere;
+  color: #bae6fd; background: #0b2032; border-left: 3px solid #38bdf8; border-bottom: 1px solid #16415b;
+}
+.igpu-banner span { flex: 1 1 260px; }
+.overload-banner { color: #fecdd3; background: #2c1220; border-color: #fb7185; border-bottom-color: #64263d; }
+.overload-banner span { flex-basis: 100%; }
+.igpu-banner button, .overload-banner button { min-height: 24px; padding: 2px 6px; }
 .status-light { width: 5px; height: 5px; background: #10b981; box-shadow: 0 0 8px #10b98166; }
 .viewport-content { flex: 1; min-height: 0; }
 .muted, .hint { color: #94a3b8; }

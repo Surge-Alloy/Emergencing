@@ -504,7 +504,7 @@ describe('headless StrictMode canvas lifecycle', () => {
     let frame: FrameRequestCallback;
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frame = callback; return 1; });
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
-    const render = vi.fn((_scene: THREE.Scene) => {});
+    const render = vi.fn((_scene: THREE.Scene, _camera: THREE.Camera) => {});
     vi.mocked(THREE.WebGLRenderer).mockImplementation(function () {
       return { domElement: document.createElement('canvas'), setPixelRatio: vi.fn(), setSize: vi.fn(),
         setClearColor: vi.fn(), render, dispose: vi.fn(), forceContextLoss: vi.fn() } as unknown as THREE.WebGLRenderer;
@@ -544,7 +544,15 @@ describe('headless StrictMode canvas lifecycle', () => {
       expect(shader.fragmentShader).toContain('pow(1.0 - r, 2.3)');
       const disposeGeometry = vi.spyOn(glow.geometry, 'dispose');
       const disposeShader = vi.spyOn(shader, 'dispose');
+      const orbit = render.mock.lastCall![1];
+      orbit.position.set(500, 300, -800);
+      await act(() => frame(16));
+      const pose = orbit.position.clone();
       const solid = await draw('solid');
+      const restored = render.mock.lastCall![1];
+      expect(restored.position.distanceTo(pose)).toBeLessThan(1e-6);
+      container.querySelector('canvas')!.dispatchEvent(new window.MouseEvent('dblclick'));
+      expect(restored.position.distanceTo(pose)).toBeGreaterThan(1);
       expect(disposeGeometry).toHaveBeenCalledOnce();
       expect(disposeShader).toHaveBeenCalledOnce();
       expect(solid.geometry).toBeInstanceOf(THREE.SphereGeometry);

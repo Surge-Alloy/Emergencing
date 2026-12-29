@@ -90,6 +90,10 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
   const marqueeRef = useRef<HTMLDivElement>(null);
   const latest = useRef({ snapshot, onBoxSelect, onClearSelection, onBoxSelectRect });
   latest.current = { snapshot, onBoxSelect, onClearSelection, onBoxSelectRect };
+  const cameraPoseRef = useRef<{
+    key: string; pos: [number, number, number]; target: [number, number, number];
+    zoom: number; panX: number; panY: number;
+  } | null>(null);
   const resetCameraRef = useRef<() => void>(() => {});
   const [error, setError] = useState<string | null>(null);
   const { halfW, halfH, halfD } = bounds;
@@ -99,6 +103,72 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
     const marquee = marqueeRef.current;
     if (!container || !marquee) return;
     let renderer: THREE.WebGLRenderer;
+    const key = [dim, halfW, halfH, halfD].join(':');
+    const saved = cameraPoseRef.current?.key === key ? cameraPoseRef.current : null;
+    const orthographic = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
+    const perspective = new THREE.PerspectiveCamera(48, 1, 0.1, 10000);
+    const camera = dim === 2 ? orthographic : perspective;
+    camera.up.set(0, 1, 0);
+    let controls: OrbitControls | null = null;
+    let width = 1, height = 1, panX = 0, panY = 0, shiftHeld = false;
+    let initialized = false;
+
+    function savePose(): void {
+      if (!initialized) return;
+      cameraPoseRef.current = {
+        key, pos: camera.position.toArray(), target: controls?.target.toArray() ?? [0, 0, 0],
+        zoom: orthographic.zoom, panX, panY,
+      };
+    }
+    function createControls(canvas: HTMLCanvasElement): OrbitControls | null {
+      if (dim === 2) return null;
+      const orbit = new OrbitControls(perspective, canvas);
+      orbit.enableDamping = true;
+      orbit.dampingFactor = 0.08;
+      orbit.addEventListener('change', savePose);
+      return orbit;
+    }
+    function updateOrtho(): void {
+      const aspect = width / height;
+      const viewH = Math.max(halfH * 2, halfW * 2 / aspect) * 1.12;
+      orthographic.left = -viewH * aspect / 2; orthographic.right = viewH * aspect / 2;
+      orthographic.top = viewH / 2; orthographic.bottom = -viewH / 2;
+      orthographic.position.set(panX, panY, 1000);
+      orthographic.lookAt(panX, panY, 0);
+      orthographic.updateProjectionMatrix(); orthographic.updateMatrixWorld();
+      if (dim === 2) savePose();
+    }
+    function positionCamera(pose: typeof saved): void {
+      if (dim === 2) {
+        panX = pose?.panX ?? 0; panY = pose?.panY ?? 0;
+        orthographic.zoom = pose?.zoom ?? 1;
+        updateOrtho();
+      } else if (controls) {
+        controls.enableDamping = false; controls.update(); controls.enableDamping = true;
+        const radius = Math.hypot(halfW, halfH, halfD);
+        const vertical = THREE.MathUtils.degToRad(perspective.fov) / 2;
+        const angle = Math.min(vertical, Math.atan(Math.tan(vertical) * width / height));
+        const distance = radius / Math.sin(angle) * 1.12;
+        perspective.near = Math.max(0.1, distance / 1000);
+        perspective.far = distance * 8 + radius * 2;
+        perspective.updateProjectionMatrix();
+        controls.minDistance = Math.max(5, radius * 0.05);
+        controls.maxDistance = distance * 6;
+        if (pose) {
+          perspective.position.fromArray(pose.pos);
+          controls.target.fromArray(pose.target);
+        } else {
+          perspective.position.set(0.8, 0.6, 1).normalize().multiplyScalar(distance);
+          controls.target.set(0, 0, 0);
+        }
+        controls.update();
+      }
+      camera.updateMatrixWorld();
+      initialized = true;
+      savePose();
+    }
+    const fitCamera = (): void => positionCamera(null);
+    resetCameraRef.current = fitCamera;
     setError(null);
     if (accelerator) {
       try {
@@ -106,21 +176,7 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
         Object.assign(canvas.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', touchAction: 'none' });
         container.prepend(canvas);
         const nativeRenderer = new WebGpuCanvasRenderer(canvas, accelerator, dim, renderStyle, bounds);
-        const orthographic = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
-        const perspective = new THREE.PerspectiveCamera(48, 1, 0.1, 10000);
-        const camera = dim === 2 ? orthographic : perspective;
-        camera.up.set(0, 1, 0);
-        const controls = dim === 3 ? new OrbitControls(perspective, canvas) : null;
-        if (controls) { controls.enableDamping = true; controls.dampingFactor = 0.08; }
-        let width = 1, height = 1, panX = 0, panY = 0, shiftHeld = false;
-        const updateOrtho = (): void => { const aspect = width / height; const viewH = Math.max(halfH * 2, halfW * 2 / aspect) * 1.12; orthographic.left = -viewH * aspect / 2; orthographic.right = viewH * aspect / 2; orthographic.top = viewH / 2; orthographic.bottom = -viewH / 2; orthographic.position.set(panX, panY, 1000); orthographic.lookAt(panX, panY, 0); orthographic.updateProjectionMatrix(); };
-        const fitCamera = (): void => {
-          const radius = Math.hypot(halfW, halfH, halfD);
-          if (dim === 2) { panX = 0; panY = 0; orthographic.zoom = 1; updateOrtho(); }
-          else { if (controls) { controls.enableDamping = false; controls.update(); controls.enableDamping = true; } const vertical = THREE.MathUtils.degToRad(perspective.fov) / 2; const angle = Math.min(vertical, Math.atan(Math.tan(vertical) * width / height)); const distance = radius / Math.sin(angle) * 1.12; perspective.position.set(0.8, 0.6, 1).normalize().multiplyScalar(distance); perspective.near = Math.max(0.1, distance / 1000); perspective.far = distance * 8 + radius * 2; perspective.lookAt(0, 0, 0); perspective.updateProjectionMatrix(); controls?.target.set(0, 0, 0); if (controls) { controls.minDistance = Math.max(5, radius * 0.05); controls.maxDistance = distance * 6; controls.update(); } }
-          camera.updateMatrixWorld();
-        };
-        resetCameraRef.current = fitCamera;
+        controls = createControls(canvas);
         let nativeFrame = 0, nativeFallbackTimer: ReturnType<typeof setTimeout> | undefined, lastDrawAt = 0, activeNative = true;
         const resizeNative = (): void => {
           const rect = container.getBoundingClientRect();
@@ -129,7 +185,7 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
           perspective.aspect = width / height; perspective.updateProjectionMatrix(); updateOrtho(); camera.updateMatrixWorld();
         };
         resizeNative();
-        fitCamera();
+        positionCamera(saved);
         const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resizeNative) : null;
         observer?.observe(container);
         const drawNative = (): void => {
@@ -155,12 +211,12 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
         const down = (event: PointerEvent): void => { if (event.button !== 0) return; shiftHeld = event.shiftKey; if (shiftHeld || dim === 2) { const p = point(event); drag = { ...p, lastX: p.x, lastY: p.y, select: shiftHeld }; if (controls) controls.enabled = false; canvas.setPointerCapture(event.pointerId); event.preventDefault(); if (shiftHeld) marquee.style.display = 'block'; } };
         const move = (event: PointerEvent): void => { if (!drag) return; const p = point(event); if (drag.select) Object.assign(marquee.style, { left: `${Math.min(drag.x, p.x)}px`, top: `${Math.min(drag.y, p.y)}px`, width: `${Math.abs(p.x - drag.x)}px`, height: `${Math.abs(p.y - drag.y)}px` }); else { panX -= (p.x-drag.lastX)*(orthographic.right-orthographic.left)/width/orthographic.zoom; panY += (p.y-drag.lastY)*(orthographic.top-orthographic.bottom)/height/orthographic.zoom; updateOrtho(); } drag.lastX=p.x;drag.lastY=p.y; };
         const up = (event: PointerEvent): void => { if (!drag) return; const start = drag; const end = point(event); drag = null; marquee.style.display = 'none'; if (controls) controls.enabled = !shiftHeld; if (!start.select) return; const project = (x: number, y: number, z: number) => { const v3 = new THREE.Vector3(x,y,z); const view = v3.clone().applyMatrix4(camera.matrixWorldInverse); const v = v3.project(camera); return { sx: (v.x+1)*width/2, sy: (1-v.y)*height/2, visible: view.z < 0 && v.z >= -1 && v.z <= 1 }; }; void latest.current.onBoxSelectRect?.({ minX:start.x,minY:start.y,maxX:end.x,maxY:end.y }, project, event.ctrlKey || event.metaKey); };
-        const wheel = (event: WheelEvent): void => { if (dim !== 2) return; event.preventDefault(); orthographic.zoom = THREE.MathUtils.clamp(orthographic.zoom*Math.exp(-event.deltaY*0.001),0.25,6); orthographic.updateProjectionMatrix(); };
+        const wheel = (event: WheelEvent): void => { if (dim !== 2) return; event.preventDefault(); orthographic.zoom = THREE.MathUtils.clamp(orthographic.zoom*Math.exp(-event.deltaY*0.001),0.25,6); orthographic.updateProjectionMatrix(); savePose(); };
         const keyDown = (event: KeyboardEvent): void => { if(event.key==='Shift'){shiftHeld=true;if(controls)controls.enabled=false;} if(event.key==='Escape')latest.current.onClearSelection?.(); };
         const keyUp = (event: KeyboardEvent): void => { if(event.key==='Shift'){shiftHeld=false;if(controls)controls.enabled=!drag;} };
         canvas.addEventListener('pointerdown', down, true); canvas.addEventListener('pointermove', move, true); canvas.addEventListener('pointerup', up, true); canvas.addEventListener('wheel',wheel,{passive:false}); canvas.addEventListener('dblclick',fitCamera); window.addEventListener('keydown',keyDown);window.addEventListener('keyup',keyUp);
         void nativeRenderer.ready.then(() => { scheduleDraw(); }).catch(err => { if (activeNative) { const detail = (err instanceof Error ? err.message : String(err)).replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/').replace(/\.+$/g, '').slice(0, 120); setError('[WebGPU 渲染异常] ' + (detail || '画面更新已中止')); } });
-        return () => { activeNative = false; cancelAnimationFrame(nativeFrame); if (nativeFallbackTimer !== undefined) clearTimeout(nativeFallbackTimer); observer?.disconnect(); controls?.dispose(); canvas.removeEventListener('pointerdown', down, true); canvas.removeEventListener('pointermove', move, true); canvas.removeEventListener('pointerup', up, true);canvas.removeEventListener('wheel',wheel);canvas.removeEventListener('dblclick',fitCamera);window.removeEventListener('keydown',keyDown);window.removeEventListener('keyup',keyUp); nativeRenderer.dispose(); canvas.remove(); };
+        return () => { savePose(); activeNative = false; cancelAnimationFrame(nativeFrame); if (nativeFallbackTimer !== undefined) clearTimeout(nativeFallbackTimer); observer?.disconnect(); controls?.dispose(); canvas.removeEventListener('pointerdown', down, true); canvas.removeEventListener('pointermove', move, true); canvas.removeEventListener('pointerup', up, true);canvas.removeEventListener('wheel',wheel);canvas.removeEventListener('dblclick',fitCamera);window.removeEventListener('keydown',keyDown);window.removeEventListener('keyup',keyUp); nativeRenderer.dispose(); canvas.remove(); };
       } catch (err) { const detail = (err instanceof Error ? err.message : String(err)).replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/').replace(/\.+$/g, '').slice(0, 120); setError('[WebGPU 渲染异常] ' + (detail || '画面更新已中止')); return; }
     }
     try {
@@ -178,50 +234,7 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
     Object.assign(canvas.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', touchAction: 'none' });
     container.prepend(canvas);
     const scene = new THREE.Scene();
-    const orthographic = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
-    const perspective = new THREE.PerspectiveCamera(48, 1, 0.1, 10000);
-    const camera = dim === 2 ? orthographic : perspective;
-    camera.up.set(0, 1, 0);
-    const controls = dim === 3 ? new OrbitControls(perspective, canvas) : null;
-    if (controls) { controls.enableDamping = true; controls.dampingFactor = 0.08; }
-    let width = 1, height = 1, panX = 0, panY = 0;
-    let shiftHeld = false;
-
-    function updateOrtho(): void {
-      const aspect = width / height;
-      const viewH = Math.max(halfH * 2, halfW * 2 / aspect) * 1.12;
-      orthographic.left = -viewH * aspect / 2; orthographic.right = viewH * aspect / 2;
-      orthographic.top = viewH / 2; orthographic.bottom = -viewH / 2;
-      orthographic.position.set(panX, panY, 1000);
-      orthographic.lookAt(panX, panY, 0);
-      orthographic.updateProjectionMatrix(); orthographic.updateMatrixWorld();
-    }
-    function fitCamera(): void {
-      if (dim === 2) { panX = 0; panY = 0; orthographic.zoom = 1; updateOrtho(); }
-      else {
-        // Flush residual orbit damping before assigning a fresh camera pose.
-        if (controls) {
-          controls.enableDamping = false; controls.update(); controls.enableDamping = true;
-        }
-        // Fit the bounding sphere in the narrower horizontal/vertical field.
-        const radius = Math.hypot(halfW, halfH, halfD);
-        const vertical = THREE.MathUtils.degToRad(perspective.fov) / 2;
-        const angle = Math.min(vertical, Math.atan(Math.tan(vertical) * width / height));
-        const distance = radius / Math.sin(angle) * 1.12;
-        perspective.position.set(0.8, 0.6, 1).normalize().multiplyScalar(distance);
-        perspective.near = Math.max(0.1, distance / 1000);
-        perspective.far = distance * 8 + radius * 2;
-        perspective.lookAt(0, 0, 0); perspective.updateProjectionMatrix();
-        if (controls) {
-          controls.target.set(0, 0, 0);
-          controls.minDistance = Math.max(5, radius * 0.05);
-          controls.maxDistance = distance * 6;
-          controls.update();
-        }
-        perspective.updateMatrixWorld();
-      }
-    }
-    resetCameraRef.current = fitCamera;
+    controls = createControls(canvas);
     const resize = (): void => {
       const rect = container.getBoundingClientRect();
       width = Math.max(1, rect.width); height = Math.max(1, rect.height);
@@ -229,7 +242,7 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
       perspective.aspect = width / height; perspective.updateProjectionMatrix();
       updateOrtho();
     };
-    resize(); fitCamera();
+    resize(); positionCamera(saved);
     const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     resizeObserver?.observe(container);
     if (!resizeObserver) window.addEventListener('resize', resize);
@@ -365,7 +378,7 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
       event.preventDefault();
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
       orthographic.zoom = THREE.MathUtils.clamp(orthographic.zoom * Math.exp(-delta * 0.001), 0.25, 6);
-      orthographic.updateProjectionMatrix();
+      orthographic.updateProjectionMatrix(); savePose();
     }
     const keyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Shift') { shiftHeld = true; updateControls(); }
@@ -391,6 +404,7 @@ export function ViewportCanvas({ snapshot, renderStyle = 'glow', dim, bounds, on
     window.addEventListener('keydown', keyDown); window.addEventListener('keyup', keyUp); window.addEventListener('blur', blur);
 
     return () => {
+      savePose();
       active = false;
       cancelAnimationFrame(animationFrame); resizeObserver?.disconnect();
       window.removeEventListener('resize', resize);

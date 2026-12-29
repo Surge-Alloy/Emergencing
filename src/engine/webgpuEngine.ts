@@ -48,7 +48,8 @@ export class WebGpuAccelerator {
   private lost = false;
   private busy = false;
   private resident?: SimulationWorld;
-  private revision = -1;
+  private kinematicsRevision = -1;
+  private metaRevision = -1;
   private readonly buffers: GPUBuffer[] = [];
   private readonly uniforms: GPUBuffer[] = [];
   private readonly staging: GPUBuffer;
@@ -86,7 +87,7 @@ export class WebGpuAccelerator {
   private densityBindGroup?: GPUBindGroup;
   private telemetryBindGroup?: GPUBindGroup;
 
-  private constructor(private readonly device: GPUDevice) {
+  private constructor(private readonly device: GPUDevice, readonly adapterName: string, readonly isIntegratedGpu: boolean) {
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
     const vtx = typeof GPUBufferUsage !== 'undefined' ? (GPUBufferUsage.VERTEX ?? 0) : 0;
     for (const binding of RULE_BINDINGS) {
@@ -115,6 +116,7 @@ export class WebGpuAccelerator {
   }
 
   getDevice(): GPUDevice { return this.device; }
+  isResident(world: SimulationWorld): boolean { return !this.lost && this.resident === world; }
   isBusy(): boolean { return this.busy; }
   getRenderBuffers(): { posMass: GPUBuffer; renderVisuals: GPUBuffer } {
     return { posMass: this.buffers[1], renderVisuals: this.renderVisuals };
@@ -123,6 +125,7 @@ export class WebGpuAccelerator {
   /** The render path never maps particle buffers. Metrics are copied only at the requested cadence. */
   async encodeStepOnly(world: SimulationWorld, onMetrics?: (values: Float32Array) => void, advanceTick = true, forceMetrics = false): Promise<boolean> {
     if (this.busy) return true;
+    const revision = world.hostRevision;
     const c = world.getConfig(), rules = world.compiledRules.filter(r => r.spec.enabled);
     if (!c.count || world.hasEnabledJs || world.hasCompileFailure || !canRunOnGpu(c, rules)) return false;
     this.busy = true;
@@ -133,12 +136,14 @@ export class WebGpuAccelerator {
         if (!pipeline) { this.lastDiagnostic = this.lastDiagnostic || 'WebGPU 规则编译失败 / CPU 运行'; return false; }
         pipelines.push(pipeline);
       }
-      world.grid.configure(c.cellSize, c.dim, c.boundary, c.bounds);
-      world.ctx.prepareGlobals(c.dim);
-      this.upload(world);
       this.densityPipeline ??= await this.compile(densityProbeShader, 'densityProbe');
       this.telemetryPipeline ??= await this.compile(telemetryStatsShader, 'telemetryStats');
       this.encodeColorsPipeline ??= await this.compile(encodeColorsShader, 'encodeColors');
+      // A reset during compilation invalidates the captured count and geometry
+      if (world.hostRevision !== revision) return true;
+      world.grid.configure(c.cellSize, c.dim, c.boundary, c.bounds);
+      world.ctx.prepareGlobals(c.dim);
+      this.upload(world);
       const slot = this.directFrame % 2;
       const shouldRead = forceMetrics || (advanceTick && (this.directFrame + 1) % 8 === 0);
       const needDensity = shouldRead || c.colorMode === 'density';
@@ -163,7 +168,7 @@ export class WebGpuAccelerator {
           }
         }
       }
-      await this.encodePost(encoder, world, c, this.uniforms[0], needDensity, needStats);
+      this.encodePost(encoder, world, c, this.uniforms[0], needDensity, needStats);
       if (shouldRead && !this.metricsMapping[slot]) {
         encoder.copyBufferToBuffer(this.metricsBuffer, 0, this.metricsStaging[slot], 0, 64);
       }
@@ -179,8 +184,6 @@ export class WebGpuAccelerator {
         this.metricsMapping[slot] = pending;
       }
       if (advanceTick) this.directFrame++;
-      this.resident = world;
-      this.revision = world.hostRevision;
       if (advanceTick) { world.tick++; world.time += c.dt; }
       this.lastDiagnostic = '';
       return true;
@@ -201,7 +204,7 @@ export class WebGpuAccelerator {
     this.dispatch(encoder, this.scatterGridPipeline, uniform, [1, 6, 7, 14], c.count);
   }
 
-  private async encodePost(encoder: GPUCommandEncoder, world: SimulationWorld, c: WorldConfig, base: GPUBuffer, needDensity: boolean, needStats: boolean): Promise<void> {
+  private encodePost(encoder: GPUCommandEncoder, world: SimulationWorld, c: WorldConfig, base: GPUBuffer, needDensity: boolean, needStats: boolean): void {
     this.densityBindGroup ??= this.device.createBindGroup({ layout: this.densityPipeline!.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: base } }, { binding: 1, resource: { buffer: this.buffers[1] } },
       { binding: 6, resource: { buffer: this.buffers[6] } }, { binding: 7, resource: { buffer: this.buffers[7] } },
@@ -237,25 +240,31 @@ export class WebGpuAccelerator {
 
   /** Transfers the live GPU state to the host only for selection, export, or backend switches. */
   async syncToHost(world: SimulationWorld): Promise<void> {
-    if (!this.resident) return;
-    const size = world.getConfig().count * 16;
-    this.densityPipeline ??= await this.compile(densityProbeShader, 'densityProbe');
-      this.telemetryPipeline ??= await this.compile(telemetryStatsShader, 'telemetryStats');
-      this.encodeColorsPipeline ??= await this.compile(encodeColorsShader, 'encodeColors');
-      const encoder = this.device.createCommandEncoder();
-    [1, 2, 3, 10].forEach((binding, i) => encoder.copyBufferToBuffer(this.buffers[binding], 0, this.staging, size * i, size));
-    encoder.copyBufferToBuffer(this.renderVisuals, 0, this.staging, size * 4, size);
-    this.device.queue.submit([encoder.finish()]);
-    await this.staging.mapAsync(GPUMapMode.READ, 0, size * 5);
+    if (!this.isResident(world)) return;
+    while (this.busy) await new Promise<void>(resolve => setTimeout(resolve, 0));
+    // A pending reset or CPU step supersedes the previous resident buffers
+    if (!this.isResident(world) || this.kinematicsRevision !== world.hostRevision) return;
+    this.busy = true;
     try {
-      const data = new Float32Array(this.staging.getMappedRange(0, size * 5).slice(0));
-      const tick = world.tick, time = world.time;
-      world.commitGpuFrame(data, true);
-      world.tick = tick;
-      world.time = time;
-      this.revision = world.hostRevision;
-      this.resident = world;
-    } finally { this.staging.unmap(); }
+      const size = world.store.count * 16;
+      const encoder = this.device.createCommandEncoder();
+      [1, 2, 3, 10].forEach((binding, i) => encoder.copyBufferToBuffer(this.buffers[binding], 0, this.staging, size * i, size));
+      encoder.copyBufferToBuffer(this.renderVisuals, 0, this.staging, size * 4, size);
+      this.device.queue.submit([encoder.finish()]);
+      await this.staging.mapAsync(GPUMapMode.READ, 0, size * 5);
+      try {
+        if (this.kinematicsRevision !== world.hostRevision) return;
+        const data = new Float32Array(this.staging.getMappedRange(0, size * 5).slice(0));
+        const { tick, time } = world;
+        const metaCurrent = this.metaRevision === world.hostMetaRevision;
+        world.commitGpuFrame(data, true);
+        world.tick = tick;
+        world.time = time;
+        this.kinematicsRevision = world.hostRevision;
+        // Readback does not include pending host selection or group edits
+        if (metaCurrent) this.metaRevision = world.hostMetaRevision;
+      } finally { this.staging.unmap(); }
+    } finally { this.busy = false; }
   }
 
   static async tryCreate(): Promise<WebGpuAccelerator | null> {
@@ -267,7 +276,15 @@ export class WebGpuAccelerator {
       if (!adapter) { WebGpuAccelerator.initDiagnostic = '未检出可用 WebGPU 适配器 / CPU 运行'; return null; }
       if (adapter.limits?.maxStorageBuffersPerShaderStage < 10) { WebGpuAccelerator.initDiagnostic = 'WebGPU 存储缓冲上限不足 / CPU 运行'; return null; }
       device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 10 } });
-      const gpu = new WebGpuAccelerator(device);
+      const legacy = adapter as GPUAdapter & { requestAdapterInfo?: () => Promise<GPUAdapterInfo>; isFallbackAdapter?: boolean };
+      const info = adapter.info ?? await legacy.requestAdapterInfo?.().catch(() => undefined);
+      const name = (info?.description || info?.device || [info?.vendor, info?.architecture].filter(Boolean).join(' '))
+        .replace(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]/g, '/').trim().replace(/\.+$/g, '').trim();
+      const identity = [name, info?.vendor, info?.description].join(' ');
+      const integrated = (/\b(intel|uhd|iris|hd graphics)\b/i.test(identity) && !/\barc\b/i.test(identity)) ||
+        (/radeon\(tm\)\s+graphics|\b(vega|610m|660m|680m|740m|760m|780m|880m|890m)\b/i.test(identity) && !/\brx\s*\d{3,4}\b/i.test(identity)) ||
+        legacy.isFallbackAdapter === true || /swiftshader|warp|basic render/i.test(identity);
+      const gpu = new WebGpuAccelerator(device, name, integrated);
       [gpu.clearGridPipeline, gpu.countGridPipeline, gpu.scanCellsLocalPipeline, gpu.scanBlocksPrefixPipeline, gpu.scanBlocksAddPipeline,
         gpu.scatterGridPipeline, gpu.integratePipeline, gpu.globalsStage1Pipeline, gpu.globalsStage2Pipeline] =
         await Promise.all([clearGridShader, countGridShader, scanCellsLocalShader, scanBlocksPrefixShader, scanBlocksAddShader,
@@ -307,20 +324,26 @@ export class WebGpuAccelerator {
   }
 
   private upload(world: SimulationWorld): void {
-    const dirtyHostToGpu = this.resident !== world || this.revision !== world.hostRevision;
-    if (!dirtyHostToGpu) return;
-    const s = world.store;
-    for (let i = 0; i < s.count; i++) {
-      const at = i * 4;
-      this.pos[at] = s.posX[i]; this.pos[at + 1] = s.posY[i]; this.pos[at + 2] = s.posZ[i]; this.pos[at + 3] = s.mass[i];
-      this.vel[at] = s.velX[i]; this.vel[at + 1] = s.velY[i]; this.vel[at + 2] = s.velZ[i];
-      this.meta[i] = s.group[i] | (s.selected[i] << 8);
+    const dirtyKinematics = this.resident !== world || this.kinematicsRevision !== world.hostRevision;
+    const dirtyMeta = this.resident !== world || this.metaRevision !== world.hostMetaRevision;
+    const s = world.store, q = this.device.queue;
+    if (dirtyKinematics) {
+      for (let i = 0; i < s.count; i++) {
+        const at = i * 4;
+        this.pos[at] = s.posX[i]; this.pos[at + 1] = s.posY[i]; this.pos[at + 2] = s.posZ[i]; this.pos[at + 3] = s.mass[i];
+        this.vel[at] = s.velX[i]; this.vel[at + 1] = s.velY[i]; this.vel[at + 2] = s.velZ[i];
+      }
+      q.writeBuffer(this.buffers[1], 0, this.pos.subarray(0, s.count * 4));
+      q.writeBuffer(this.buffers[2], 0, this.vel.subarray(0, s.count * 4));
+      q.writeBuffer(this.buffers[3], 0, s.mem.subarray(0, s.count * 4));
     }
-    const q = this.device.queue;
-    q.writeBuffer(this.buffers[1], 0, this.pos.subarray(0, s.count * 4));
-    q.writeBuffer(this.buffers[2], 0, this.vel.subarray(0, s.count * 4));
-    q.writeBuffer(this.buffers[3], 0, s.mem.subarray(0, s.count * 4));
-    q.writeBuffer(this.buffers[5], 0, this.meta.subarray(0, s.count));
+    if (dirtyMeta) {
+      for (let i = 0; i < s.count; i++) this.meta[i] = s.group[i] | (s.selected[i] << 8);
+      q.writeBuffer(this.buffers[5], 0, this.meta.subarray(0, s.count));
+    }
+    this.resident = world;
+    this.kinematicsRevision = world.hostRevision;
+    this.metaRevision = world.hostMetaRevision;
   }
 
   // One uniform buffer per dispatch slot: queue writes precede the entire submission
@@ -469,7 +492,8 @@ export class WebGpuAccelerator {
         }
         world.commitGpuFrame(data, rules.some(r => r.spec.kind === 'color'));
         this.resident = world;
-        this.revision = world.hostRevision;
+        this.kinematicsRevision = world.hostRevision;
+        this.metaRevision = world.hostMetaRevision;
       } finally { this.staging.unmap(); }
       return true;
     } catch {

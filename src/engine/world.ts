@@ -27,6 +27,17 @@ interface ActiveRule extends CompiledRule {
 }
 const finite = (n: number) => Number.isFinite(n) ? n : 0;
 
+export function configChanges(old: WorldConfig, next: WorldConfig) {
+  const boundsChanged = (['halfW', 'halfH', 'halfD'] as const).some(k => old.bounds[k] !== next.bounds[k]);
+  const geometry = next.dim !== old.dim || boundsChanged;
+  return {
+    rebuild: next.count !== old.count || next.seed !== old.seed || next.spawnLayout !== old.spawnLayout ||
+      (next.spawnLayout === 'grid' && geometry),
+    constrain: boundsChanged || next.boundary !== old.boundary,
+    spatial: geometry || next.boundary !== old.boundary,
+  };
+}
+
 export class SimulationWorld {
   readonly store = new ParticleStore();
   readonly grid = new SpatialHashGrid();
@@ -39,10 +50,12 @@ export class SimulationWorld {
   private readonly motionColor = new Uint8Array(this.store.capacity);
   private readonly motionScale = new Float32Array(this.store.capacity).fill(1);
   // Host writes invalidate the resident GPU copy, not the shader cache
-  private revision = 0;
+  private kinematicsRev = 0;
+  private metaRev = 0;
   private gpuFrame = false;
   private fallbackNote?: string;
-  get hostRevision(): number { return this.revision; }
+  get hostRevision(): number { return this.kinematicsRev; }
+  get hostMetaRevision(): number { return this.metaRev; }
   get compiledRules(): readonly CompiledRule[] { return this.compiled; }
   get hasEnabledJs(): boolean { return this.rules.some(r => r.enabled && r.language === 'js'); }
   get hasCompileFailure(): boolean { return this.rules.some(r => r.enabled && Object.hasOwn(this.diagnostics, r.id)); }
@@ -84,20 +97,23 @@ export class SimulationWorld {
     if (!['random', 'grid', 'dam'].includes(next.spawnLayout)) throw new RangeError('初始布局无效');
     if (!Number.isFinite(next.ticksPerSecond) || next.ticksPerSecond < 1 || next.ticksPerSecond > 120) throw new RangeError('演化步频须为 1 到 120');
     this.config = next;
-    this.invalidateFrame(); this.revision++;
-    const rebuild = next.count !== old.count || next.seed !== old.seed || next.spawnLayout !== old.spawnLayout ||
-      (next.spawnLayout === 'grid' && (next.dim !== old.dim || !!partial.bounds));
-    if (rebuild) this.reset();
-    else if (next.dim !== old.dim) {
+    this.invalidateFrame();
+    const { rebuild, constrain } = configChanges(old, next);
+    if (rebuild) return this.reset();
+    if (next.dim !== old.dim) {
       if (next.dim === 2) this.store.enforce2D();
       else this.store.unflattenZIfFlat(next.bounds.halfD, next.seed);
+      this.kinematicsRev++;
     }
-    if (!rebuild && partial.groups) this.store.assignGroups(next.groups, next.seed);
-    // Normalize existing coordinates immediately when bounds or boundary change.
-    if (partial.bounds || partial.boundary) this.constrain();
+    if (partial.groups && (next.groups.length !== old.groups.length ||
+        next.groups.some((group, i) => group.ratio !== old.groups[i].ratio))) {
+      this.store.assignGroups(next.groups, next.seed);
+      this.metaRev++;
+    }
+    if (constrain) { this.constrain(); this.kinematicsRev++; }
   }
   reset(): void {
-    this.invalidateFrame(); this.revision++;
+    this.invalidateFrame(); this.kinematicsRev++; this.metaRev++;
     const c = this.config;
     this.store.resetSeeded(c.count, c.seed, c.dim, c.bounds, c.initialSpeed, c.groups, c.spawnLayout);
     this.motionColor.fill(0); this.motionScale.fill(1);
@@ -146,7 +162,7 @@ export class SimulationWorld {
     }
   }
   setSelection(ids: number[], additive = false): void {
-    this.invalidateFrame(); this.revision++;
+    this.invalidateFrame(); this.metaRev++;
     if (!additive) this.store.selected.fill(0);
     for (const id of ids) if (Number.isInteger(id) && id >= 0 && id < this.store.count) this.store.selected[id] = 1;
   }
@@ -154,7 +170,7 @@ export class SimulationWorld {
   step(substeps = 1): void {
     if (!Number.isInteger(substeps) || substeps < 0) throw new RangeError('子步数须为非负整数');
     const s = this.store, c = this.config;
-    if (substeps > 0) { this.invalidateFrame(); this.revision++; }
+    if (substeps > 0) { this.invalidateFrame(); this.kinematicsRev++; }
     for (let step = 0; step < substeps; step++) {
       s.hasCustomColor.fill(0, 0, s.count); s.scale.fill(1, 0, s.count);
       this.grid.build(s, c.cellSize, c.dim, c.boundary, c.bounds);
@@ -227,7 +243,7 @@ export class SimulationWorld {
     if (hasColorPass) readVisuals(3 * stride);
     this.tick++; this.time += this.config.dt;
     this.gpuFrame = true;
-    this.revision++;
+    this.kinematicsRev++; this.metaRev++;
   }
   stepFallback(note: string, steps = 1): void { this.step(steps); this.fallbackNote = note; }
   private cpuNote(): string {

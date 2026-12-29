@@ -225,6 +225,185 @@ function mockDevice() {
   return { device, adapter, buffers, dispatch, map, unmap, lose };
 }
 
+describe('live backend transitions', () => {
+  it.each([
+    ['Intel(R) Iris(R) Xe Graphics', true], ['NVIDIA GeForce RTX 3060', false],
+    ['Intel Arc A770', false], ['AMD Radeon 780M', true], ['AMD Radeon RX 6800', false],
+    ['SwiftShader', true], ['', false],
+  ] as const)('identifies adapter %s', async (description, integrated) => {
+    const { adapter } = mockDevice();
+    Object.assign(adapter, { info: { description } });
+    const gpu = await WebGpuAccelerator.tryCreate();
+    expect(gpu?.adapterName).toBe(description);
+    expect(gpu?.isIntegratedGpu).toBe(integrated);
+  });
+
+  it('uploads only dirty metadata without touching live trajectories', async () => {
+    const { device, buffers } = mockDevice();
+    const gpu = (await WebGpuAccelerator.tryCreate())!;
+    const w = new SimulationWorld({ count: 8 });
+    await gpu.encodeStepOnly(w);
+    const kin = w.hostRevision, meta = w.hostMetaRevision;
+    device.queue.writeBuffer.mockClear();
+    const groups = [{ name: '新组', color: '#ff0000', ratio: 100 }];
+    w.setConfig({ groups, bounds: w.getConfig().bounds, boundary: 'wrap', damping: 0.2, dt: 0.01,
+      maxSpeed: 50, initialSpeed: 20, cellSize: 12, ticksPerSecond: 30 });
+    await gpu.encodeStepOnly(w);
+    expect(w.hostMetaRevision).toBe(meta);
+    expect(device.queue.writeBuffer.mock.calls.some(([dst]) => dst === buffers[4])).toBe(false);
+    w.setSelection([2]);
+    await gpu.encodeStepOnly(w);
+    expect(new Uint32Array(buffers[4].buffer)[2]).toBe(256);
+    w.setConfig({ groups: [{ ...groups[0], ratio: 5 }] });
+    await gpu.encodeStepOnly(w);
+    expect(w.hostMetaRevision).toBe(meta + 2);
+    expect(w.hostRevision).toBe(kin);
+    expect(device.queue.writeBuffer.mock.calls.filter(([dst]) => dst === buffers[4])).toHaveLength(2);
+    expect(device.queue.writeBuffer.mock.calls.some(([dst]) => buffers.slice(0, 3).includes(dst))).toBe(false);
+  });
+
+  it('keeps live GPU state across appearance, selection, spatial, rule and backend edits', async () => {
+    const { adapter, device, buffers } = mockDevice();
+    Object.assign(adapter, { requestAdapterInfo: async () => ({ description: 'Intel Iris\u00b7Xe... ' }) });
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const client = new SimClient({ count: 8, computeBackend: 'auto' });
+    try {
+      await vi.waitFor(() => expect(device.queue.submit).toHaveBeenCalled());
+      expect(client.getState().snapshot).toMatchObject({ gpuAdapter: 'Intel Iris/Xe', gpuIntegrated: true,
+        backendNote: '零回读原生 WebGPU 直绘管线 / Intel Iris/Xe' });
+      vi.useFakeTimers();
+      client.setPlaying(true);
+      await vi.advanceTimersByTimeAsync(48);
+      client.setConfig({ colorMode: 'group' });
+      const tick = client.getState().snapshot!.tick;
+      expect(tick).toBeGreaterThan(0);
+      // Stand in for shader writes: the host store still contains the initial state
+      const [pos, vel, mem] = buffers.slice(0, 3).map(b => new Float32Array(b.buffer));
+      pos[0] = 23; vel[0] = 7; mem[0] = 42;
+      device.queue.writeBuffer.mockClear();
+      for (const colorMode of ['speed', 'density', 'rule'] as const) client.setConfig({ colorMode });
+      client.setConfig({ renderStyle: 'solid', computeBackend: 'webgpu' });
+      client.selectParticles([2]);
+      client.setRules([{ ...rule('color = rgb(255,0,0)'), kind: 'color' }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getState().snapshot).toMatchObject({ tick, selectedCount: 1, activeBackend: 'webgpu' });
+      expect(device.queue.writeBuffer.mock.calls.some(([dst]) => buffers.slice(0, 3).includes(dst))).toBe(false);
+      expect([pos[0], vel[0], mem[0]]).toEqual([23, 7, 42]);
+      client.setConfig({ dim: 3 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pos[2]).not.toBe(0);
+      expect([pos[0], vel[0], mem[0]]).toEqual([23, 7, 42]);
+      client.setConfig({ computeBackend: 'cpu' });
+      client.setConfig({ colorMode: 'speed' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getState().snapshot).toMatchObject({ tick, activeBackend: 'cpu' });
+      expect(client.getState().snapshot!.positions[0]).toBe(23);
+      expect(client.getState().config.colorMode).toBe('speed');
+      client.stepOnce();
+      const evolved = client.getState().snapshot!.positions[0];
+      expect(evolved).toBeGreaterThan(23);
+      client.setConfig({ computeBackend: 'webgpu' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getState().snapshot).toMatchObject({ tick: tick + 1, activeBackend: 'webgpu' });
+      expect(pos[0]).toBe(evolved);
+      expect(mem[0]).toBe(42);
+      client.setRules([{ ...rule(''), language: 'js' }]);
+      client.setConfig({ colorMode: 'rule' });
+      client.setRules([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getState()).toMatchObject({ playing: true, rules: [], config: { colorMode: 'rule' },
+        snapshot: { tick: tick + 1, activeBackend: 'webgpu' } });
+      expect(pos[0]).toBe(evolved);
+    } finally { client.dispose(); vi.useRealTimers(); }
+  });
+
+  it('serializes concurrent readbacks behind the in-flight step', async () => {
+    const { map } = mockDevice();
+    const gpu = (await WebGpuAccelerator.tryCreate())!;
+    const w = new SimulationWorld({ count: 2 });
+    await gpu.encodeStepOnly(w);
+    let release!: () => void;
+    map.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const step = gpu.encodeStepOnly(w);
+    const a = gpu.syncToHost(w), b = gpu.syncToHost(w);
+    await step;
+    await vi.waitFor(() => expect(map).toHaveBeenCalledTimes(1));
+    release();
+    await Promise.all([a, b]);
+    expect(map).toHaveBeenCalledTimes(2);
+    expect(w.tick).toBe(2);
+  });
+});
+
+describe('overload protection', () => {
+  it('stops the GPU loop on sustained stutter and resumes at the same tick and position', async () => {
+    const { device, buffers } = mockDevice();
+    vi.stubGlobal('window', {});
+    let frame!: FrameRequestCallback;
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frame = cb; return 1; });
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const client = new SimClient({ count: 8 });
+    try {
+      await vi.waitFor(() => expect(device.queue.submit).toHaveBeenCalled());
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      let now = 0;
+      vi.spyOn(performance, 'now').mockImplementation(() => now);
+      const positions = new Float32Array(buffers[0].buffer);
+      positions[0] = 71;
+      client.setPlaying(true);
+      for (let i = 0; i <= 11; i++) {
+        now = i * 250;
+        frame(now);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      const tick = client.getState().snapshot!.tick;
+      expect(tick).toBeGreaterThan(0);
+      expect(client.getState().playing).toBe(false);
+      expect(client.getState().overloadAlert).toContain('[过载保护]');
+      expect(vi.getTimerCount()).toBe(0);
+      client.resumeFromOverload();
+      expect(client.getState()).toMatchObject({ playing: true, overloadAlert: null, snapshot: { tick } });
+      expect(positions[0]).toBe(71);
+    } finally { client.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each([60, 1])('measures sustained frame gaps at %i Hz without adding timers', ticksPerSecond => {
+    vi.useFakeTimers();
+    vi.stubGlobal('Worker', undefined);
+    vi.stubGlobal('navigator', {});
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const client = new SimClient({ count: 1400, ticksPerSecond });
+    try {
+      client.setPlaying(true);
+      const frame = () => { now += ticksPerSecond === 1 ? 1000 : 250; vi.advanceTimersToNextTimer(); };
+      for (let i = 0; i < 10; i++) frame();
+      expect(client.getState().playing).toBe(true);
+      frame();
+      if (ticksPerSecond === 1) {
+        expect(client.getState()).toMatchObject({ playing: true, overloadAlert: null });
+        return;
+      }
+      const paused = client.getState();
+      expect(paused.playing).toBe(false);
+      expect(paused.overloadAlert).toContain('[过载保护]');
+      expect(paused.snapshot!.tick).toBe(11);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(2000);
+      expect(client.getState().snapshot!.positions).toEqual(paused.snapshot!.positions);
+      client.dismissOverloadAlert();
+      expect(client.getState()).toMatchObject({ playing: false, overloadAlert: null });
+      client.resumeFromOverload(true);
+      expect(client.getState()).toMatchObject({ playing: true, overloadAlert: null, config: { count: 700 } });
+      client.setOverloadProtection(false);
+      for (let i = 0; i < 15; i++) frame();
+      expect(client.getState()).toMatchObject({ playing: true, overloadProtectionEnabled: false });
+    } finally { client.dispose(); vi.useRealTimers(); }
+  });
+});
+
 describe('WebGPU command stream', () => {
   it('keeps workgroup storage within the WebGPU 16 KB limit for every exported shader', () => {
     const shaders = [...Object.values(kernels), PARTICLE_SHADER, LINE_SHADER].filter((value): value is string => typeof value === 'string');

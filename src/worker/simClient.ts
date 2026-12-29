@@ -1,5 +1,5 @@
 import type { Dimension, FrameSnapshot, RuleParamSpec, RuleSpec, WorldConfig } from '../engine/types';
-import { DEFAULT_WORLD_CONFIG, SimulationWorld } from '../engine/world';
+import { configChanges, DEFAULT_WORLD_CONFIG, SimulationWorld } from '../engine/world';
 import type { PresetDefinition } from '../presets/presets';
 import { conciseDiagnostic } from '../rules/jsCompiler';
 import type { MainToWorkerMsg, WorkerToMainMsg } from './protocol';
@@ -25,6 +25,7 @@ export function findParticlesInScreenRect(
 
 export type SimClientStateListener = (payload: {
   snapshot: FrameSnapshot; paramSpecs: Record<string, RuleParamSpec[]>; config: WorldConfig;
+  overloadAlert: string | null; overloadProtectionEnabled: boolean;
   playing: boolean; rules: RuleSpec[]; gpu: WebGpuAccelerator | null;
 }) => void;
 
@@ -44,6 +45,15 @@ export class SimClient {
   private config: WorldConfig;
   private rules: RuleSpec[] = [];
   private playing = false;
+  private overloadAlert: string | null = null;
+  private overloadProtectionEnabled = true;
+  private overloadStreak = 0;
+  private overloadDurationMs = 0;
+  private overloadGraceUntil = 0;
+  private lastWorkerFrame?: number;
+  private transitioning = false;
+  private transitionChain: Promise<void> = Promise.resolve();
+  private pendingEdits: Array<() => void> = [];
   private lastSnapshot: FrameSnapshot | null = null;
   private paramSpecs: Record<string, RuleParamSpec[]> = {};
   private listeners = new Set<SimClientStateListener>();
@@ -83,6 +93,59 @@ export class SimClient {
     this.config = { ...DEFAULT_WORLD_CONFIG, ...config, bounds: { ...DEFAULT_WORLD_CONFIG.bounds, ...config.bounds }, groups: (config.groups ?? DEFAULT_WORLD_CONFIG.groups).map(g => ({ ...g })) };
     this.startBackend();
   }
+  private resetOverloadTiming(): void {
+    this.overloadStreak = this.overloadDurationMs = 0;
+    this.overloadGraceUntil = performance.now() + 1200;
+    this.lastWorkerFrame = undefined;
+  }
+  dismissOverloadAlert(): void {
+    if (this.disposed) return;
+    this.overloadAlert = null;
+    this.notify();
+  }
+  setOverloadProtection(enabled: boolean): void {
+    if (this.disposed) return;
+    this.overloadProtectionEnabled = enabled;
+    this.overloadStreak = this.overloadDurationMs = 0;
+    if (!enabled) this.overloadAlert = null;
+    this.notify();
+  }
+  resumeFromOverload(halveParticles = false): void {
+    if (this.disposed) return;
+    this.overloadAlert = null;
+    if (halveParticles) this.setConfig({ count: Math.max(600, Math.floor(this.config.count / 2)) });
+    this.resetOverloadTiming();
+    this.setPlaying(true);
+  }
+  private recordFrameTiming(dtMs: number, stepCostMs = 0): boolean {
+    if (!this.playing || !this.overloadProtectionEnabled) return false;
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.resetOverloadTiming();
+      return false;
+    }
+    if (dtMs > 5000) this.overloadStreak = this.overloadDurationMs = 0;
+    if (performance.now() < this.overloadGraceUntil || !Number.isFinite(dtMs) || dtMs <= 0 || dtMs > 5000) return false;
+    const targetMs = 1000 / Math.max(1, this.config.ticksPerSecond);
+    const severe = (this.config.ticksPerSecond >= 12 && dtMs >= Math.max(200, targetMs * 4.5)) ||
+      stepCostMs >= Math.max(200, targetMs * 4);
+    if (!severe) {
+      this.overloadStreak = Math.max(0, this.overloadStreak - 1);
+      if (!this.overloadStreak) this.overloadDurationMs = 0;
+      return false;
+    }
+    this.overloadStreak++;
+    const cost = Math.max(dtMs, stepCostMs);
+    this.overloadDurationMs += cost;
+    if ((this.overloadStreak >= 7 && this.overloadDurationMs >= 1500) || stepCostMs >= 900) {
+      const approxFps = Math.max(1, Math.round(1000 / cost));
+      this.overloadAlert = '[过载保护] 检测到算力占满导致严重卡顿 (约 ' + approxFps + ' FPS) / 已自动暂停当前演算';
+      this.overloadStreak = this.overloadDurationMs = 0;
+      this.setPlaying(false);
+      return true;
+    }
+    return false;
+  }
+
   private transportRules(): RuleSpec[] {
     // Disabled rules are still probed by the engine compiler. Quarantine their
     // timed-out bodies on the wire only, retaining editable source in the UI.
@@ -131,9 +194,10 @@ export class SimClient {
 
   private async startMainThreadGpu(): Promise<void> {
     const gpu = await WebGpuAccelerator.tryCreate();
-    if (!gpu || this.disposed) {
-      if (!gpu) this.gpuDiagnostic = WebGpuAccelerator.initDiagnostic;
-      if (!gpu && WebGpuAccelerator.initDiagnostic && this.lastSnapshot && !this.world?.hasEnabledJs && this.config.computeBackend !== 'cpu') {
+    if (this.disposed) return;
+    if (!gpu) {
+      this.gpuDiagnostic = WebGpuAccelerator.initDiagnostic;
+      if (WebGpuAccelerator.initDiagnostic && this.lastSnapshot && !this.world?.hasEnabledJs && this.config.computeBackend !== 'cpu') {
         this.lastSnapshot = { ...this.lastSnapshot, backendNote: WebGpuAccelerator.initDiagnostic }; this.notify();
       }
       this.scheduleLocalFrame();
@@ -146,34 +210,37 @@ export class SimClient {
       this.scheduleLocalFrame();
       return;
     }
-    if (this.frameTimer !== undefined) clearTimeout(this.frameTimer);
-    this.frameTimer = undefined;
-    this.gpu = gpu;
-    this.gpuLastRaf = undefined; this.gpuAccumulator = 0;
-    this.queueGpuSeed(currentWorld);
-    this.startGpuFrames(); this.emitGpuSnapshot(performance.now());
+    this.attachGpu(currentWorld, gpu);
   }
 
   private queueGpuSeed(world: SimulationWorld): void {
     const gpu = this.gpu;
     if (!gpu) return;
     const seed = async (): Promise<void> => {
-      while (this.gpuStepping) await new Promise<void>(resolve => setTimeout(resolve, 0));
-      if (this.gpu !== gpu || this.world !== world || this.disposed) return;
+      while (this.transitioning) await this.transitionChain;
+      while (!this.disposed && !this.transitioning && (this.gpuStepping || gpu.isBusy())) await new Promise<void>(resolve => setTimeout(resolve, 0));
+      if (this.transitioning || this.gpu !== gpu || this.world !== world || this.disposed) return;
       this.gpuStepping = true;
       try {
         const ok = await gpu.encodeStepOnly(world, values => this.emitGpuMetrics(values), false, true);
-        if (!ok && this.gpu === gpu) await this.switchGpuToCpu();
+        if (!ok && this.gpu === gpu && this.world === world && !this.transitioning) this.switchGpuToCpu();
       } finally { this.gpuStepping = false; }
     };
     this.gpuSeedQueue = this.gpuSeedQueue.then(seed, seed);
   }
 
+  private gpuTelemetry() {
+    const gpuAdapter = this.gpu?.adapterName || undefined;
+    return {
+      activeBackend: 'webgpu' as const, gpuAdapter, gpuIntegrated: this.gpu?.isIntegratedGpu || false,
+      backendNote: '零回读原生 WebGPU 直绘管线' + (gpuAdapter ? ' / ' + gpuAdapter : ''),
+    };
+  }
   private emitGpuMetrics(values: Float32Array): void {
-    if (!this.lastSnapshot || this.disposed) return;
+    if (!this.gpu || !this.lastSnapshot || this.disposed || this.transitioning) return;
     const metrics = { ...this.lastSnapshot.metrics, polarization: values[0] || 0, avgNeighbors: values[1] || 0,
       meanSpeed: values[2] || 0, clusterIndex: values[3] || 0 };
-    this.lastSnapshot = { ...this.lastSnapshot, metrics, colorBounds: { min: values[4] || 0, max: values[5] ?? 1 }, activeBackend: 'webgpu', backendNote: '零回读原生 WebGPU 直绘管线' };
+    this.lastSnapshot = { ...this.lastSnapshot, metrics, colorBounds: { min: values[4] || 0, max: values[5] ?? 1 }, ...this.gpuTelemetry() };
     this.notify();
   }
 
@@ -181,8 +248,7 @@ export class SimClient {
     if (!this.world || !this.lastSnapshot) return;
     this.lastSnapshot = {
       ...this.lastSnapshot,
-      activeBackend: 'webgpu',
-      backendNote: '零回读原生 WebGPU 直绘管线',
+      ...this.gpuTelemetry(),
       tick: this.world.tick,
       dim: this.config.dim,
       count: this.world.store.count,
@@ -196,33 +262,59 @@ export class SimClient {
     this.notify();
   }
 
-  private async switchGpuToCpu(config?: Partial<WorldConfig>, rules?: RuleSpec[]): Promise<void> {
-    if (!this.gpu || !this.world) return;
-    const gpu = this.gpu;
-    const world = this.world;
+  // Keep ordinary edits synchronous, but serialize mutations across a VRAM readback
+  private transition(apply: (world: SimulationWorld, gpu: WebGpuAccelerator) => void): void {
+    const gpu = this.gpu, world = this.world;
+    if (!gpu || !world || this.disposed) return;
+    this.transitioning = true;
     this.stopGpuFrames();
-    await gpu.syncToHost(world);
-    if (this.gpu !== gpu || this.world !== world) return;
-    this.gpu = null;
-    if (gpu.lastDiagnostic) this.gpuDiagnostic = gpu.lastDiagnostic;
-    if (config) { this.world.setConfig(config); this.config = { ...this.config, ...config, bounds: { ...this.config.bounds, ...config.bounds } }; }
-    if (rules) { this.world.setRules(rules); this.rules = copyRules(rules); }
-    this.emitLocalSnapshot();
-    if (gpu.lastDiagnostic && this.lastSnapshot && !this.world.hasEnabledJs && this.config.computeBackend !== 'cpu') {
-      this.lastSnapshot = { ...this.lastSnapshot, backendNote: gpu.lastDiagnostic };
-    }
-    this.scheduleLocalFrame();
+    this.transitionChain = this.transitionChain.then(async () => {
+      if (this.disposed) return;
+      await gpu.syncToHost(world);
+      if (!this.disposed && this.gpu === gpu && this.world === world) apply(world, gpu);
+    }).catch(error => {
+      if (this.disposed) return;
+      this.gpuDiagnostic = '[WebGPU] ' + conciseDiagnostic(error);
+      if (this.lastSnapshot) this.lastSnapshot = { ...this.lastSnapshot, backendNote: this.gpuDiagnostic };
+      this.setPlaying(false);
+      this.notify();
+    }).finally(() => {
+      this.transitioning = false;
+      if (this.disposed) return;
+      while (!this.transitioning && this.pendingEdits.length) this.pendingEdits.shift()!();
+      if (!this.transitioning && this.gpu) this.startGpuFrames();
+    });
   }
-  private stopGpuFrames(): void { if(this.gpuFrameHandle!==undefined)cancelAnimationFrame(this.gpuFrameHandle); if(this.gpuFallbackTimer!==undefined)clearTimeout(this.gpuFallbackTimer); this.gpuFrameHandle=undefined;this.gpuFallbackTimer=undefined;this.gpuLastRaf=undefined;this.fps=0;this.gpuAccumulator=0; }
+
+  private switchGpuToCpu(config?: Partial<WorldConfig>, rules?: RuleSpec[]): void {
+    this.transition((world, gpu) => {
+      this.gpu = null;
+      this.lastFrame = undefined;
+      if (gpu.lastDiagnostic) this.gpuDiagnostic = gpu.lastDiagnostic;
+      world.setConfig(config ?? {});
+      if (rules) world.setRules(rules);
+      this.emitLocalSnapshot();
+      this.scheduleLocalFrame();
+    });
+  }
+  private stopGpuFrames(): void {
+    if (this.gpuFrameHandle !== undefined) cancelAnimationFrame(this.gpuFrameHandle);
+    if (this.gpuFallbackTimer !== undefined) clearTimeout(this.gpuFallbackTimer);
+    this.gpuFrameHandle = this.gpuFallbackTimer = this.gpuLastRaf = undefined;
+    this.fps = this.gpuAccumulator = 0;
+  }
   private startGpuFrames(): void {
-    if (!this.playing || !this.gpu || this.gpuFrameHandle !== undefined) return;
+    if (this.transitioning || this.disposed || !this.playing || !this.gpu || this.gpuFrameHandle !== undefined) return;
     const gpu = this.gpu;
     this.gpuLastRaf = undefined;
+    let lastStepCost = 0;
     const frame = (now: number): void => {
-      if (this.disposed || !this.playing || this.gpu !== gpu) { this.gpuFrameHandle = undefined; return; }
+      if (this.transitioning || this.disposed || !this.playing || this.gpu !== gpu) { this.gpuFrameHandle = undefined; return; }
       const previous = this.gpuLastRaf ?? now;
       const dtMs = now - previous;
       this.gpuLastRaf = now;
+      if (this.recordFrameTiming(dtMs, lastStepCost)) return;
+      lastStepCost = 0;
       if (dtMs > 0) {
         const instant = 1000 / dtMs;
         this.fps = this.fps === 0 ? instant : this.fps * 0.85 + instant * 0.15;
@@ -230,22 +322,31 @@ export class SimClient {
       this.gpuAccumulator += Math.min(0.25, Math.max(0, dtMs / 1000));
       const interval = 1 / Math.max(1, this.config.ticksPerSecond);
       const substeps = Math.min(4, Math.floor(this.gpuAccumulator / interval));
-      if (substeps > 0 && !this.gpuStepping) {
+      if (substeps > 0 && !this.gpuStepping && !gpu.isBusy()) {
         this.gpuAccumulator -= substeps * interval;
         this.gpuStepping = true;
         void (async () => {
-          for (let i = 0; i < substeps && this.playing && this.gpu === gpu && this.world; i++) {
-            const ok = await gpu.encodeStepOnly(this.world, values => this.emitGpuMetrics(values));
-            if (!ok) { await this.switchGpuToCpu(); break; }
+          const world = this.world, start = performance.now();
+          try {
+            for (let i = 0; i < substeps && world && this.playing && !this.transitioning; i++) {
+              if (this.world !== world || this.gpu !== gpu) break;
+              const ok = await gpu.encodeStepOnly(world, values => this.emitGpuMetrics(values));
+              if (!ok) {
+                if (!this.transitioning && this.world === world && this.gpu === gpu) this.switchGpuToCpu();
+                break;
+              }
+            }
+          } finally {
+            lastStepCost = performance.now() - start;
+            this.gpuStepping = false;
           }
-          this.gpuStepping = false;
         })();
       }
       if (now - this.lastGpuNotify >= 75) { this.lastGpuNotify = now; this.emitGpuSnapshot(now); }
       scheduleNext();
     };
     const scheduleNext = (): void => {
-      if (this.disposed || !this.playing || this.gpu !== gpu) return;
+      if (this.transitioning || this.disposed || !this.playing || this.gpu !== gpu) return;
       if (this.gpuFrameHandle !== undefined) cancelAnimationFrame(this.gpuFrameHandle);
       if (this.gpuFallbackTimer !== undefined) clearTimeout(this.gpuFallbackTimer);
       this.gpuFrameHandle = requestAnimationFrame(frame);
@@ -265,6 +366,11 @@ export class SimClient {
         this.lastSnapshot = { ...message.snapshot, diagnostics: { ...message.snapshot.diagnostics, ...this.recoveryDiagnostics } };
         if (this.lastSnapshot && this.lastSnapshot.activeBackend === 'cpu' && this.lastSnapshot.backendNote === '当前快照由 CPU 生成' && (this.gpuDiagnostic || WebGpuAccelerator.initDiagnostic)) {
           this.lastSnapshot = { ...this.lastSnapshot, backendNote: this.gpuDiagnostic || WebGpuAccelerator.initDiagnostic };
+        }
+        if (this.worker && this.playing) {
+          const now = performance.now(), previous = this.lastWorkerFrame;
+          this.lastWorkerFrame = now;
+          if (previous !== undefined && this.recordFrameTiming(now - previous)) return;
         }
         break;
       case 'rulesMeta':
@@ -336,17 +442,19 @@ export class SimClient {
   }
   private intervalMs(): number { return Math.max(8, Math.round(1000 / Math.max(1, this.config.ticksPerSecond))); }
   private scheduleLocalFrame(delay = this.intervalMs()): void {
-    if (!this.world || !this.playing || this.disposed || this.frameTimer !== undefined) return;
+    if (this.gpu || !this.world || !this.playing || this.disposed || this.frameTimer !== undefined) return;
     this.frameTimer = setTimeout(() => {
       this.frameTimer = undefined;
       const start = performance.now();
+      const dtMs = start - (this.lastFrame ?? start);
       if (this.lastFrame !== undefined && start > this.lastFrame) {
         const measured = 1000 / (start - this.lastFrame);
         this.fps = this.fps === 0 ? measured : this.fps * 0.85 + measured * 0.15;
       }
       this.lastFrame = start;
       this.world!.step(); this.emitLocalSnapshot();
-      this.scheduleLocalFrame(Math.max(0, this.intervalMs() - (performance.now() - start)));
+      const stepCost = performance.now() - start;
+      if (!this.recordFrameTiming(dtMs, stepCost)) this.scheduleLocalFrame(Math.max(0, this.intervalMs() - stepCost));
     }, delay);
   }
   private send(message: MainToWorkerMsg): void {
@@ -392,6 +500,7 @@ export class SimClient {
   setPlaying(playing: boolean): void {
     if (this.disposed || this.playing === playing) return;
     if (playing && !this.awaitingResponse) this.lastMessageAt = performance.now();
+    if (playing) { this.resetOverloadTiming(); this.overloadAlert = null; }
     this.playing = playing;
     if (this.gpu) { if (playing) this.startGpuFrames(); else this.stopGpuFrames(); }
     if (!this.gpu) this.send({ type: 'setPlaying', playing });
@@ -401,36 +510,74 @@ export class SimClient {
   togglePlaying(): void { this.setPlaying(!this.playing); }
   stepOnce(): void {
     if (this.disposed) return;
+    if (this.transitioning) { this.pendingEdits.push(() => this.stepOnce()); return; }
     if (this.gpu && this.world) {
-      void this.gpu.encodeStepOnly(this.world, values => this.emitGpuMetrics(values));
-      this.emitGpuSnapshot(performance.now()); return;
+      const gpu = this.gpu, world = this.world;
+      void gpu.encodeStepOnly(world, values => this.emitGpuMetrics(values)).then(ok => {
+        if (this.disposed || this.transitioning || this.world !== world || this.gpu !== gpu) return;
+        if (ok) this.emitGpuSnapshot(performance.now());
+        else this.switchGpuToCpu();
+      });
+      return;
     }
     this.armWatchdog('snapshot'); this.send({ type: 'stepOnce' });
   }
   reset(): void {
     if (this.disposed) return;
+    if (this.transitioning) { this.pendingEdits.push(() => this.reset()); return; }
+    this.resetOverloadTiming();
     this.selection.clear();
     if (this.gpu && this.world) { this.world.reset(); this.queueGpuSeed(this.world); this.emitGpuSnapshot(performance.now()); return; }
     this.send({ type: 'reset' });
   }
+  private attachGpu(world: SimulationWorld, gpu: WebGpuAccelerator): void {
+    if (this.frameTimer !== undefined) clearTimeout(this.frameTimer);
+    this.frameTimer = undefined;
+    this.gpu = gpu;
+    this.gpuLastRaf = undefined;
+    this.gpuAccumulator = 0;
+    this.paramSpecs = world.getCompiledParamSpecs();
+    if (this.lastSnapshot) this.lastSnapshot = { ...this.lastSnapshot, diagnostics: { ...world.getRuleDiagnostics(), ...this.recoveryDiagnostics } };
+    this.queueGpuSeed(world);
+    this.emitGpuSnapshot(performance.now());
+    this.startGpuFrames();
+  }
   setConfig(partial: Partial<WorldConfig>): void {
     if (this.disposed) return;
-    if ((partial.count !== undefined && partial.count !== this.config.count) ||
-      (partial.seed !== undefined && partial.seed !== this.config.seed) ||
-      (partial.spawnLayout !== undefined && partial.spawnLayout !== this.config.spawnLayout) ||
-      (this.config.spawnLayout === 'grid' && (partial.dim !== undefined && partial.dim !== this.config.dim || !!partial.bounds))) this.selection.clear();
-    this.config = { ...this.config, ...partial, bounds: { ...this.config.bounds, ...partial.bounds }, groups: (partial.groups ?? this.config.groups).map(g => ({ ...g })) };
+    if (this.transitioning) { this.pendingEdits.push(() => this.setConfig(partial)); return; }
+    const old = this.config;
+    const next = { ...old, ...partial, bounds: { ...old.bounds, ...partial.bounds }, groups: (partial.groups ?? old.groups).map(g => ({ ...g })) };
+    const { rebuild, spatial } = configChanges(old, next);
+    if (next.count !== old.count || next.dim !== old.dim || next.computeBackend !== old.computeBackend) this.resetOverloadTiming();
+    if (rebuild) this.selection.clear();
     if (this.gpu && this.world) {
-      if (partial.computeBackend === 'cpu') { this.gpuDiagnostic = ''; void this.switchGpuToCpu(partial); return; }
+      if (partial.computeBackend === 'cpu') { this.gpuDiagnostic = ''; this.switchGpuToCpu(partial); return; }
+      if (!rebuild && spatial && this.gpu.isResident(this.world)) {
+        this.transition(world => {
+          world.setConfig(partial);
+          this.config = world.getConfig();
+          this.queueGpuSeed(world);
+          this.emitGpuSnapshot(performance.now());
+        });
+        return;
+      }
       this.world.setConfig(partial);
-      if (!this.playing) this.queueGpuSeed(this.world);
+      this.config = this.world.getConfig();
+      if (rebuild || spatial || !this.playing || partial.colorMode !== undefined || partial.groups !== undefined) this.queueGpuSeed(this.world);
       this.emitGpuSnapshot(performance.now()); return;
     }
-    if (this.gpuInstance && this.config.computeBackend !== 'cpu' && this.world) { this.world.setConfig(partial); if(this.gpuInstance.canRunOnGpu(this.config,this.world.compiledRules)){if (this.frameTimer !== undefined) { clearTimeout(this.frameTimer); this.frameTimer = undefined; } this.gpu=this.gpuInstance;this.queueGpuSeed(this.world);this.emitGpuSnapshot(performance.now());this.startGpuFrames();return;} }
+    this.config = next;
+    if (this.gpuInstance && this.world && this.gpuInstance.canRunOnGpu(next, this.world.compiledRules)) {
+      this.world.setConfig(partial);
+      this.attachGpu(this.world, this.gpuInstance);
+      return;
+    }
     this.send({ type: 'setConfig', config: partial });
   }
   setRules(rules: RuleSpec[]): void {
     if (this.disposed) return;
+    if (this.transitioning) { this.pendingEdits.push(() => this.setRules(rules)); return; }
+    this.resetOverloadTiming();
     const previous = new Map(this.rules.map(rule => [rule.id, rule]));
     const next = copyRules(rules).map(rule => ({ ...rule,
       paramValues: { ...previous.get(rule.id)?.paramValues, ...rule.paramValues } }));
@@ -442,33 +589,38 @@ export class SimClient {
     for (const id of Object.keys(this.recoveryDiagnostics)) if (!next.some(rule => rule.id === id)) delete this.recoveryDiagnostics[id];
     this.rules = next;
     if (this.gpu && this.world) {
-      if (next.some(rule => rule.enabled && rule.language === 'js')) { void this.switchGpuToCpu(undefined, this.transportRules()); return; }
+      if (next.some(rule => rule.enabled && rule.language === 'js')) { this.switchGpuToCpu(undefined, this.transportRules()); return; }
       this.world.setRules(this.transportRules());
       this.paramSpecs = this.world.getCompiledParamSpecs();
       this.lastSnapshot = this.lastSnapshot ? { ...this.lastSnapshot, diagnostics: { ...this.world.getRuleDiagnostics(), ...this.recoveryDiagnostics } } : null;
       if (!this.playing) this.queueGpuSeed(this.world);
       this.emitGpuSnapshot(performance.now()); return;
     }
-    if (this.gpuInstance && this.config.computeBackend !== 'cpu') {
-      this.world ??= new SimulationWorld(this.config); this.world.setRules(this.transportRules());
-      if (this.gpuInstance.canRunOnGpu(this.config, this.world.compiledRules)) { if (this.frameTimer !== undefined) { clearTimeout(this.frameTimer); this.frameTimer = undefined; } this.gpu=this.gpuInstance;this.paramSpecs=this.world.getCompiledParamSpecs();this.lastSnapshot=this.lastSnapshot?{...this.lastSnapshot,diagnostics:{...this.world.getRuleDiagnostics(),...this.recoveryDiagnostics}}:null;this.queueGpuSeed(this.world);this.emitGpuSnapshot(performance.now());this.startGpuFrames();return; }
+    if (this.gpuInstance && this.world && this.config.computeBackend !== 'cpu') {
+      this.world.setRules(this.transportRules());
+      if (this.gpuInstance.canRunOnGpu(this.config, this.world.compiledRules)) this.attachGpu(this.world, this.gpuInstance);
+      else this.emitLocalSnapshot();
+      return;
     }
     this.armWatchdog(); this.send({ type: 'setRules', rules: this.transportRules() });
   }
   updateRuleParams(ruleId: string, values: Record<string, number>): void {
     if (this.disposed || !this.rules.some(rule => rule.id === ruleId)) return;
+    if (this.transitioning) { this.pendingEdits.push(() => this.updateRuleParams(ruleId, values)); return; }
     const valid = Object.fromEntries(Object.entries(values).filter(([key, value]) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key) && Number.isFinite(value)));
     this.markModified(ruleId, this.rules.some(rule => rule.id === ruleId && rule.enabled));
     this.rules = this.rules.map(rule => rule.id === ruleId ? { ...rule, paramValues: { ...rule.paramValues, ...valid } } : rule);
     if (this.gpu && this.world) {
       this.world.updateRuleParams(ruleId, valid);
-      if (!this.playing) void this.gpu.encodeStepOnly(this.world, values => this.emitGpuMetrics(values), false, true);
+      if (!this.playing) this.queueGpuSeed(this.world);
       this.emitGpuSnapshot(performance.now()); return;
     }
     this.armWatchdog(); this.send({ type: 'updateRuleParams', ruleId, values: valid });
   }
   loadPreset(preset: PresetDefinition): void {
     if (this.disposed) return;
+    if (this.transitioning) { this.pendingEdits.push(() => this.loadPreset(preset)); return; }
+    this.resetOverloadTiming();
     this.config = { ...this.config, ...preset.config, bounds: { ...this.config.bounds, ...preset.config.bounds }, groups: (preset.config.groups ?? DEFAULT_WORLD_CONFIG.groups).map(g => ({ ...g })),
       spawnLayout: preset.config.spawnLayout ?? DEFAULT_WORLD_CONFIG.spawnLayout, ticksPerSecond: preset.config.ticksPerSecond ?? DEFAULT_WORLD_CONFIG.ticksPerSecond };
     this.rules = copyRules(preset.rules);
@@ -479,10 +631,9 @@ export class SimClient {
     if (this.gpu) this.stopGpuFrames();
     const nextWorld = new SimulationWorld(this.config); nextWorld.setRules(this.transportRules());
     if (this.gpuInstance?.canRunOnGpu(this.config, nextWorld.compiledRules)) {
-      if (this.frameTimer !== undefined) { clearTimeout(this.frameTimer); this.frameTimer = undefined; }
-      this.world = nextWorld; this.gpu = this.gpuInstance; this.paramSpecs = nextWorld.getCompiledParamSpecs();
-      if (this.lastSnapshot) this.lastSnapshot = { ...this.lastSnapshot, diagnostics: { ...nextWorld.getRuleDiagnostics() } };
-      this.queueGpuSeed(nextWorld); this.emitGpuSnapshot(performance.now()); this.startGpuFrames(); return;
+      this.world = nextWorld;
+      this.attachGpu(nextWorld, this.gpuInstance);
+      return;
     }
     this.gpu = null;
     this.armWatchdog('snapshot');
@@ -490,6 +641,7 @@ export class SimClient {
   }
   selectParticles(ids: number[], additive = false): void {
     if (this.disposed) return;
+    if (this.transitioning) { this.pendingEdits.push(() => this.selectParticles(ids, additive)); return; }
     if (!additive) this.selection.clear();
     for (const id of ids) if (Number.isInteger(id) && id >= 0 && id < this.config.count) this.selection.add(id);
     if (this.gpu && this.world) { this.world.setSelection([...this.selection]); if(!this.playing)this.queueGpuSeed(this.world); this.emitGpuSnapshot(performance.now()); return; }
@@ -497,11 +649,13 @@ export class SimClient {
   }
   clearSelection(): void {
     if (this.disposed) return;
+    if (this.transitioning) { this.pendingEdits.push(() => this.clearSelection()); return; }
     this.selection.clear();
     if (this.gpu && this.world) { this.world.clearSelection(); if(!this.playing)this.queueGpuSeed(this.world); this.emitGpuSnapshot(performance.now()); return; }
     this.send({ type: 'clearSelection' });
   }
   async syncGpuPositions(): Promise<Float32Array> {
+    while (this.transitioning) await this.transitionChain;
     if (this.gpu && this.world) await this.gpu.syncToHost(this.world);
     if (!this.world) return new Float32Array(0);
     const snapshot = this.world.buildSnapshot();
@@ -515,7 +669,7 @@ export class SimClient {
     return ids;
   }
   getState() {
-    return { snapshot: this.lastSnapshot,
+    return { snapshot: this.lastSnapshot, overloadAlert: this.overloadAlert, overloadProtectionEnabled: this.overloadProtectionEnabled,
       paramSpecs: Object.fromEntries(Object.entries(this.paramSpecs).map(([id, specs]) => [id, specs.map(spec => ({ ...spec }))])),
       config: { ...this.config, bounds: { ...this.config.bounds }, groups: this.config.groups.map(g => ({ ...g })) }, playing: this.playing, rules: copyRules(this.rules), gpu: this.gpu };
   }
@@ -523,6 +677,7 @@ export class SimClient {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true; this.playing = false;
+    this.pendingEdits.length = 0;
     this.clearWatchdog();
     if (this.frameTimer !== undefined) clearTimeout(this.frameTimer);
     this.frameTimer = undefined;
