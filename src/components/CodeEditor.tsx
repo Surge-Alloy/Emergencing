@@ -6,6 +6,8 @@ import { javascript } from '@codemirror/lang-javascript';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { autocompletion } from '@codemirror/autocomplete';
 import type { Completion, CompletionContext } from '@codemirror/autocomplete';
+import { stripRuleComments } from '../rules/sourceValidation';
+import type { DslType } from '../rules/dslCompiler';
 import type { RuleLanguage } from '../engine/types';
 
 export interface CodeEditorProps {
@@ -14,6 +16,8 @@ export interface CodeEditorProps {
   onApply: () => void;
   height?: number;
   language?: RuleLanguage;
+  errorLine?: number;
+  editorRef?: React.MutableRefObject<EditorView | null>;
 }
 const properties = (prefix: string, names: string[], detail: string): Completion[] =>
   names.map(name => ({ label: `${prefix}.${name}`, type: 'property', detail }));
@@ -113,11 +117,66 @@ export const DSL_COMPLETIONS: Completion[] = [
     abs: '绝对值', sqrt: '非负平方根', sin: '正弦 / 弧度', cos: '余弦 / 弧度', tan: '正切 / 弧度', atan2: '双参数反正切 (y, x)',
     min: '两数最小值', max: '两数最大值', floor: '向下取整', ceil: '向上取整', round: '四舍五入', pow: '幂运算', exp: '自然指数', hypot: '二至三分量长度',
   }).map(([label, detail]) => ({ label, detail, type: dslFunctions.has(label) ? 'function' : 'variable' })),
+  ...['x', 'y', 'z', 'vx', 'vy', 'vz'].map(label => ({ label, type: 'variable', detail: label.length === 1 ? '位置分量' : '速度分量' })),
   ...Array.from({ length: 8 }, (_, i) => ({ label: `G${i}`, type: 'constant', detail: `G${i} 分组位掩码` })),
   { label: 'ALL', type: 'constant', detail: '全部分组位掩码 255' },
   ...properties('nb', ['count', 'mean_pos', 'mean_vel', 'separation'], '邻居集数量 / 均值向量 / 分离向量'),
   ...properties('n', ['dist', 'dir', 'pos', 'vel', 'offset', 'group', 'id', 'mem[0]'], '当前邻居只读快照 / 记忆槽位 0 到 3'),
 ];
+
+const vectorNames = new Set(['pos', 'vel', 'center', 'mean_vel', 'bounds']);
+
+function inferLocalType(rhs: string): DslType {
+  if (/^(within|nearest)\s*\(/.test(rhs)) return 'neighbors';
+  if (/^(rgb|hsl|color01)\s*\(/.test(rhs)) return 'color';
+  if (/\.(x|y|z|len|len_sq|count|dist|group|id)$/.test(rhs)) return 'num';
+  if (vectorNames.has(rhs) || /^(vec|norm|limit|cross|group_center)\s*\(/.test(rhs) ||
+    /^\w+\.(mean_pos|mean_vel|separation|dir|offset|pos|vel|norm)\b/.test(rhs)) return 'vec3';
+  return 'num';
+}
+
+// Infer from incomplete statements as well as complete ones, without compiling the draft
+function localSymbols(source: string) {
+  const scopes = [new Map<string, Completion>()];
+  let loop: Completion | undefined;
+  for (const part of stripRuleComments(source, 'dsl').split(/([{}])|[;\r\n]/)) {
+    const statement = part?.trim();
+    if (!statement) continue;
+    if (statement === '{') {
+      const scope = new Map<string, Completion>();
+      if (loop) scope.set(loop.label, loop);
+      scopes.push(scope);
+      loop = undefined;
+    } else if (statement === '}') {
+      if (scopes.length > 1) scopes.pop();
+    } else {
+      const decl = statement.match(/^(param|let|for)\s+([a-zA-Z_]\w*)\s*(?:=|in\b)?\s*(.*)$/);
+      if (!decl) continue;
+      const [, keyword, label, rhs] = decl;
+      if (keyword === 'for') {
+        loop = { label, type: /\.\./.test(rhs) ? 'num' : 'neighbor', detail: '当前循环变量' };
+      } else {
+        const param = keyword === 'param';
+        scopes.at(-1)!.set(label, { label, type: param ? 'num' : inferLocalType(rhs),
+          detail: param ? '当前规则实时参数' : '当前规则局部变量' });
+      }
+    }
+  }
+  const locals = new Map(scopes.flatMap(scope => [...scope]));
+  if (loop) locals.set(loop.label, loop);
+  return locals;
+}
+
+function memberOptions(member: string, local?: Completion) {
+  if (['accel', 'force', 'vel_delta'].includes(member)) return properties(member, ['x', 'y', 'z'], '输出向量分量');
+  if (vectorNames.has(member) || local?.type === 'vec3') {
+    return properties(member, ['x', 'y', 'z', 'len', 'len_sq', 'norm'], '向量分量 / 长度 / 长度平方 / 单位向量');
+  }
+  const prefix = local ? local.type === 'neighbors' ? 'nb' : local.type === 'neighbor' ? 'n' : null : member;
+  if (prefix !== 'nb' && prefix !== 'n') return [];
+  return DSL_COMPLETIONS.filter(item => item.label.split(/[.]/)[0] === prefix)
+    .map(item => ({ ...item, label: member + item.label.slice(prefix.length) }));
+}
 
 export function dslCompletions(context: CompletionContext) {
   const source = context.state.doc.toString();
@@ -129,10 +188,13 @@ export function dslCompletions(context: CompletionContext) {
   const word = context.matchBefore(/(?:[A-Za-z_]\w*\.)?\w*(?:\[\d*\]?)?/);
   if ((!word || word.from === word.to) && !context.explicit) return null;
   const member = word?.text.match(/^([A-Za-z_]\w*)\./)?.[1];
-  const options = member ? DSL_COMPLETIONS.filter(item => /[.]/.test(item.label) && item.label.split(/[.]/)[0] === member) :
-    DSL_COMPLETIONS.filter(item => !/[.]/.test(item.label));
+  const locals = localSymbols(source.slice(0, word?.from ?? context.pos));
+  const options = member ? memberOptions(member, locals.get(member)) :
+    [...new Map([...DSL_COMPLETIONS.filter(item => !/[.]/.test(item.label)), ...locals.values()].map(item => [item.label, item])).values()];
   if (!options.length) return null;
-  return { from: word?.from ?? context.pos, options, validFor: /^(?:[A-Za-z_]\w*\.)?\w*(?:\[\d*\]?)?$/ };
+  // A newly typed dot must re-query the member instead of filtering the top-level list
+  const validFor = member ? /^[A-Za-z_]\w*\.\w*(?:\[\d*\]?)?$/ : /^\w*(?:\[\d*\]?)?$/;
+  return { from: word?.from ?? context.pos, options, validFor };
 }
 
 export function ruleLanguageExtensions(language: RuleLanguage) {
@@ -152,7 +214,8 @@ export function syncEditorValue(view: EditorView, value: string): void {
     annotations: Transaction.addToHistory.of(false) });
 }
 
-export function CodeEditor({ value, onChange, onApply, height = 220, language = 'js' }: CodeEditorProps) {
+export function CodeEditor({ value, onChange, onApply, height = 220, language = 'js', errorLine, editorRef }: CodeEditorProps) {
+  const errorCompartment = useRef(new Compartment());
   const languageCompartment = useRef(new Compartment());
   const languageRef = useRef(language);
   languageRef.current = language;
@@ -170,7 +233,7 @@ export function CodeEditor({ value, onChange, onApply, height = 220, language = 
     parent.replaceChildren();
     const view = new EditorView({
       parent, doc: valueRef.current,
-      extensions: [basicSetup, languageCompartment.current.of(ruleLanguageExtensions(languageRef.current)), oneDark,
+      extensions: [basicSetup, errorCompartment.current.of([]), languageCompartment.current.of(ruleLanguageExtensions(languageRef.current)), oneDark,
         EditorState.phrases.of({
           'Completions': '代码补全', 'Find': '查找', 'Replace': '替换', 'next': '下一个', 'previous': '上一个',
           'all': '全部匹配', 'match case': '区分大小写', 'regexp': '正则表达式', 'by word': '完整单词',
@@ -206,6 +269,20 @@ export function CodeEditor({ value, onChange, onApply, height = 220, language = 
   useEffect(() => {
     editor.current?.dispatch({ effects: languageCompartment.current.reconfigure(ruleLanguageExtensions(language)) });
   }, [language]);
+
+  useEffect(() => {
+    if (!editorRef) return;
+    editorRef.current = editor.current;
+    return () => { editorRef.current = null; };
+  }, [editorRef]);
+
+  useEffect(() => {
+    const marker = errorLine === undefined ? [] : EditorView.decorations.compute(['doc'], state => {
+      const line = state.doc.line(Math.max(1, Math.min(errorLine, state.doc.lines)));
+      return Decoration.set([Decoration.line({ class: 'cm-dsl-error-line' }).range(line.from)]);
+    });
+    editor.current?.dispatch({ effects: errorCompartment.current.reconfigure(marker) });
+  }, [errorLine]);
 
   return <div className="code-editor" ref={host} style={{ height }} />;
 }

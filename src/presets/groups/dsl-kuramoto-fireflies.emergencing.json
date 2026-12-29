@@ -35,7 +35,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "# Kuramoto phases read one shared snapshot per motion pass\nparam radius = 78 [20 .. 180 : 1]\nparam omega = 2.4 [0.2 .. 6 : 0.05]\nparam coupling = 1.8 [0 .. 6 : 0.05]\nparam clustering = 0.16 [0 .. 1 : 0.01]\nlet theta = mem[0]\nif tick == 0 {\n  theta = rand() * 6.28318530718\n}\nlet nb = within(radius, 32)\nlet phase_sum = 0\nlet drift = vec(0, 0, 0)\nfor n in nb {\n  let delta = n.mem[0] - theta\n  phase_sum += sin(delta)\n  drift += n.offset * max(0, cos(delta))\n  if n.dist < 16 {\n    accel -= n.dir * (1 - n.dist / 16) * 20\n  }\n}\nlet mean_phase = phase_sum / max(1, nb.count)\nlet natural = omega + 0.12 * sin(id * 1.618)\nmem[0] = (theta + natural * dt + coupling * mean_phase * dt) % 6.28318530718\naccel += limit(drift / max(1, nb.count) * clustering, 12)\ndamp(0.08)",
+      "code": "# Kuramoto phases read one shared snapshot per motion pass\nparam radius = 78 [20 .. 180 : 1] # 相位耦合的邻域半径\nparam omega = 2.4 [0.2 .. 6 : 0.05] # 基础相位角速度 / 弧度每秒\nparam coupling = 1.8 [0 .. 6 : 0.05] # 向邻居相位同步的耦合强度\nparam clustering = 0.16 [0 .. 1 : 0.01] # 向同相邻居聚集的强度\nlet theta = mem[0]\nif tick == 0 {\n  theta = rand() * 6.28318530718\n}\nlet nb = within(radius, 32)\nlet phase_sum = 0\nlet drift = vec(0, 0, 0)\nfor n in nb {\n  let delta = n.mem[0] - theta\n  phase_sum += sin(delta)\n  drift += n.offset * max(0, cos(delta))\n  if n.dist < 16 {\n    accel -= n.dir * (1 - n.dist / 16) * 20\n  }\n}\nlet mean_phase = phase_sum / max(1, nb.count)\nlet natural = omega + 0.12 * sin(id * 1.618)\nmem[0] = (theta + natural * dt + coupling * mean_phase * dt) % 6.28318530718\naccel += limit(drift / max(1, nb.count) * clustering, 12)\ndamp(0.08)",
       "paramValues": {}
     },
     {

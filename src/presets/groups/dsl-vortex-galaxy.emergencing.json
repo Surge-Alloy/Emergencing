@@ -35,7 +35,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "# Cross-product orbit field with a flattened 3D disk\nparam orbit = 112 [20 .. 180 : 1]\nparam gravity = 55 [0 .. 160 : 1]\nparam disk_flat = 1.6 [0 .. 5 : 0.05]\nparam pressure = 95 [0 .. 240 : 1]\nparam cohesion = 0.32 [0 .. 2 : 0.01]\nparam resonance = 13 [0 .. 40 : 1]\nlet r_vec = pos - vec(0, 0, 0)\nlet r = len(r_vec)\nlet radial = norm(r_vec)\nlet tangent = norm(cross(vec(0, 0, 1), norm(r_vec)))\nlet cruise = orbit * sqrt(r / (r + 55))\nalign(tangent * cruise, 1.4, 110)\naccel -= radial * gravity * r / (r + 40)\nlet arm_wave = sin(3 * atan2(pos.y, pos.x) + r * 0.025 - time * 0.65)\naccel += radial * arm_wave * resonance\nif dim == 3 {\n  accel.z += -pos.z * disk_flat - vel.z * 0.8\n}\nlet nb = within(24, 24)\nfor n in nb {\n  accel -= n.dir * (1 - n.dist / 24) * pressure / max(1, sqrt(nb.count))\n}\nlet local = nearest(8, 85)\nif local.count > 0 {\n  steer(local.mean_pos, cohesion, 28)\n}",
+      "code": "# Cross-product orbit field with a flattened 3D disk\nparam orbit = 112 [20 .. 180 : 1] # 外圈粒子的目标环绕速率\nparam gravity = 55 [0 .. 160 : 1] # 星盘中心的径向引力强度\nparam disk_flat = 1.6 [0 .. 5 : 0.05] # 沿 Z 轴压向星盘平面的强度\nparam pressure = 95 [0 .. 240 : 1] # 近距离粒子间的排斥强度\nparam cohesion = 0.32 [0 .. 2 : 0.01] # 向最近八个邻居质心靠拢的强度\nparam resonance = 13 [0 .. 40 : 1] # 螺旋臂引起的径向振荡强度\nlet r_vec = pos - vec(0, 0, 0)\nlet r = len(r_vec)\nlet radial = norm(r_vec)\nlet tangent = norm(cross(vec(0, 0, 1), norm(r_vec)))\nlet cruise = orbit * sqrt(r / (r + 55))\nalign(tangent * cruise, 1.4, 110)\naccel -= radial * gravity * r / (r + 40)\nlet arm_wave = sin(3 * atan2(pos.y, pos.x) + r * 0.025 - time * 0.65)\naccel += radial * arm_wave * resonance\nif dim == 3 {\n  accel.z += -pos.z * disk_flat - vel.z * 0.8\n}\nlet nb = within(24, 24)\nfor n in nb {\n  accel -= n.dir * (1 - n.dist / 24) * pressure / max(1, sqrt(nb.count))\n}\nlet local = nearest(8, 85)\nif local.count > 0 {\n  steer(local.mean_pos, cohesion, 28)\n}",
       "paramValues": {}
     },
     {
@@ -50,7 +50,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "# Orbital radius and speed control HSL and scale\nparam span = 350 [80 .. 800 : 5]\nlet r = clamp(len(pos) / span, 0, 1)\nlet v = clamp(speed / 170, 0, 1)\ncolor = hsl(285 - 220 * r + 65 * v, 0.82, 0.42 + 0.22 * v)\nscale = 0.6 + 0.55 * (1 - r) + 0.2 * v",
+      "code": "# Orbital radius and speed control HSL and scale\nparam span = 350 [80 .. 800 : 5] # 从星核到外缘的着色半径\nlet r = clamp(len(pos) / span, 0, 1)\nlet v = clamp(speed / 170, 0, 1)\ncolor = hsl(285 - 220 * r + 65 * v, 0.82, 0.42 + 0.22 * v)\nscale = 0.6 + 0.55 * (1 - r) + 0.2 * v",
       "paramValues": {}
     }
   ]

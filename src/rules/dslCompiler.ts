@@ -1,3 +1,4 @@
+import { extractLineComments, validateRuleSource } from './sourceValidation';
 import { WgslGenerator } from './wgslCodegen';
 import { ParticleStore } from '../engine/particleStore';
 import { SpatialHashGrid } from '../engine/spatialGrid';
@@ -99,7 +100,7 @@ class Parser {
   readonly params = new Map<string, { spec: RuleParamSpec; binding: Binding; line: number }>();
   readonly gen = new Generator();
   readonly wgsl = new WgslGenerator();
-  constructor(private readonly tokens: Token[]) {}
+  constructor(private readonly tokens: Token[], private readonly comments: ReturnType<typeof extractLineComments>) {}
   private get token(): Token { return this.tokens[this.at]; }
   private is(text: string): boolean { return this.token.text === text; }
   private take(text: string): boolean { if (!this.is(text)) return false; this.at++; return true; }
@@ -170,7 +171,7 @@ class Parser {
         if (this.take(':') || this.take('step')) step = this.signedNumber();
         this.expect(']');
       }
-      this.addParam(name, def, min, max, step, false);
+      this.addParam(name, t.line, def, min, max, step, false);
     } else if (this.take('if')) { this.ifStatement(); return; }
     else if (this.take('for')) { this.forStatement(t.line); return; }
     else if (this.take('break') || this.take('continue')) {
@@ -239,13 +240,18 @@ class Parser {
     if (t.kind !== 'num') fail(t.line, '参数值需要数字常量');
     this.at++; return sign * Number(t.text);
   }
-  private addParam(t: Token, def: number, min = -100, max = 100, step = 0.1, compatible = true): Binding {
+  private addParam(t: Token, startLine: number, def: number, min = -100, max = 100, step = 0.1, compatible = true): Binding {
     let spec: RuleParamSpec;
     try { spec = validateParam(t.text, def, min, max, step); }
     catch (e) { fail(t.line, conciseDiagnostic(e), '参数错误'); }
+    const comment = this.comments.findParamComment(startLine, this.tokens[this.at - 1].line);
+    if (comment) spec.comment = comment;
     const old = this.params.get(t.text);
     if (old) {
-      if (!compatible || JSON.stringify(old.spec) !== JSON.stringify(spec)) fail(t.line, '参数不可重复声明或使用不同规格', '参数错误');
+      if (!compatible || old.spec.defaultValue !== def || old.spec.min !== min || old.spec.max !== max || old.spec.step !== step) {
+        fail(t.line, '参数不可重复声明或使用不同规格', '参数错误');
+      }
+      if (comment && !old.spec.comment) old.spec.comment = comment;
       return old.binding;
     }
     if (this.params.size >= 32) fail(t.line, '每条规则最多支持 32 个参数', '参数错误');
@@ -385,7 +391,7 @@ class Parser {
       this.at++; this.expect(','); const values = [this.signedNumber()];
       while (this.take(',')) values.push(this.signedNumber());
       this.expect(')'); if (values.length > 4) fail(t.line, '参数规格数量过多', '参数错误');
-      const binding = this.addParam(key, values[0], values[1], values[2], values[3]);
+      const binding = this.addParam(key, t.line, values[0], values[1], values[2], values[3]);
       return { ...make('num', 'param', t.line), binding };
     }
     if (!functions.has(t.text) || Object.hasOwn(actions, t.text)) fail(t.line, `未知表达式函数 ${t.text}`, '名称错误');
@@ -562,14 +568,13 @@ const ruleMath = Object.freeze(Object.create(null, Object.getOwnPropertyDescript
 export class DslRuleCompiler implements RuleCompilerPlugin {
   readonly language = 'dsl' as const;
   compile(source: string): RuleCompileResult {
-    let line = 1;
-    for (let i = 0; i < source.length; i++) {
-      if (source.charCodeAt(i) > 127) return { ok: false, params: [],
-        error: '[ASCII ONLY] 第 ' + line + ' 行包含非英文字符 / DSL 规则代码与参数名请保持纯英文', errorLine: line };
-      if (source[i] === '\n' || (source[i] === '\r' && source[i + 1] !== '\n')) line++;
-    }
+    const valid = validateRuleSource(source, 'dsl');
+    if (!valid.ok) return { ok: false, params: [], errorLine: valid.line,
+      error: valid.reason === 'non-ascii-code'
+        ? '[ASCII ONLY] 第 ' + valid.line + ' 行包含非英文字符 / DSL 规则代码与参数名请保持纯英文'
+        : '[DSL 语法错误] 第 ' + valid.line + ' 行: 注释包含禁用标点或控制字符' };
     try {
-      const parser = new Parser(tokenize(source));
+      const parser = new Parser(tokenize(source), extractLineComments(source, 'dsl'));
       const body = parser.parse();
       const transpiledJs = body + '\n';
       const fn = new Function('p', 'ctx', 'param', 'Math', 'window', 'self', 'globalThis', 'document',

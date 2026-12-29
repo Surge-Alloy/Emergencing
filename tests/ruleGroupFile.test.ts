@@ -34,7 +34,7 @@ describe('versioned rule group serialization', () => {
     (f: RuleGroupFile) => { f.id = ''; }, (f: RuleGroupFile) => { f.id = '中文'; },
     (f: RuleGroupFile) => { f.name = '名称.'; }, (f: RuleGroupFile) => { f.summary = '摘要\u2022内容'; },
     (f: RuleGroupFile) => { f.rules[0].name = '规则\u3002'; },
-    (f: RuleGroupFile) => { f.rules[0].code = '// 中文'; },
+    (f: RuleGroupFile) => { f.rules[0].code = 'const 中文 = 1;'; },
     (f: RuleGroupFile) => { f.rules[0].paramValues = { 中文: 1 }; },
     (f: RuleGroupFile) => { f.rules[0].paramValues = { gain: NaN }; },
     (f: RuleGroupFile) => { f.rules[0].scope.groupsMask = 256; },
@@ -63,7 +63,7 @@ describe('versioned rule group serialization', () => {
     const value = file(); mutate(value); expect(parse(value)).toBeNull();
   });
   it('rejects non-ASCII export data rather than creating an unreadable rule group', () => {
-    const w = defaultWorkspace(); w.rules[0].code = '// 中文';
+    const w = defaultWorkspace(); w.rules[0].code = 'const 中文 = 1;';
     expect(() => serializeRuleGroupFile({ name: '导出测试' }, w.config, w.rules)).toThrow();
   });
   it('restores custom preset selection and rejects invalid or colliding custom presets', () => {

@@ -43,7 +43,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "param sigma = 10 [2 .. 25 : 0.2]\nparam rho = 28 [10 .. 50 : 0.5]\nparam beta = 2.667 [0.5 .. 6 : 0.05]\nparam flow_gain = 3.2 [0.5 .. 8 : 0.1]\nparam ribbon_spread = 38 [0 .. 120 : 2]\nlet lx = pos.x / 10.5\nlet ly = dim == 3 ? pos.z / 10.5 : mem[0]\nlet lz = (pos.y + 225) / 9.5\nlet dlx = sigma * (ly - lx)\nlet dly = lx * (rho - lz) - ly\nlet dlz = lx * ly - beta * lz\nif dim == 2 {\n  mem[0] = ly + dly * dt * flow_gain\n}\nlet flow = vec(dlx, dlz, dly) * 10.0 * flow_gain\nlet nb = within(11, 10)\nlet spread = limit(nb.separation, 1) * ribbon_spread\nalign(limit(flow, 240) + spread, 1 / dt, 480 / dt)",
+      "code": "param sigma = 10 [2 .. 25 : 0.2] # 横向分量追随第二分量的速率\nparam rho = 28 [10 .. 50 : 0.5] # 控制双翼形态的对流参数\nparam beta = 2.667 [0.5 .. 6 : 0.05] # 第三分量的线性衰减系数\nparam flow_gain = 3.2 [0.5 .. 8 : 0.1] # 沿洛伦兹流场演化的速度倍率\nparam ribbon_spread = 38 [0 .. 120 : 2] # 短程分离强度 / 调节轨迹带宽\nlet lx = pos.x / 10.5\nlet ly = dim == 3 ? pos.z / 10.5 : mem[0]\nlet lz = (pos.y + 225) / 9.5\nlet dlx = sigma * (ly - lx)\nlet dly = lx * (rho - lz) - ly\nlet dlz = lx * ly - beta * lz\nif dim == 2 {\n  mem[0] = ly + dly * dt * flow_gain\n}\nlet flow = vec(dlx, dlz, dly) * 10.0 * flow_gain\nlet nb = within(11, 10)\nlet spread = limit(nb.separation, 1) * ribbon_spread\nalign(limit(flow, 240) + spread, 1 / dt, 480 / dt)",
       "paramValues": {}
     },
     {

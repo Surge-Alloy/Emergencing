@@ -1,3 +1,4 @@
+import { stripRuleComments } from '../src/rules/sourceValidation';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_WORLD_CONFIG, SimulationWorld } from '../src/engine/world';
 import { GROUP_PALETTE, type Dimension, type RuleSpec } from '../src/engine/types';
@@ -84,7 +85,7 @@ it('is synchronous under particle-order reversal, including memory', () => {
 describe('compiler diagnostics and preset smoke tests', () => {
   const compiler = new JsRuleCompiler();
   it('rejects non-ASCII with exact first line', () => {
-    for (const source of ['// OK\n// \u4e2d', "param('\u91cd\u529b', -9.8)"]) {
+    for (const source of ['// OK\nconst \u4e2d = 1;', "param('\u91cd\u529b', -9.8)"]) {
       const result = compiler.compile(source);
       expect(result.ok).toBe(false); expect(result.error).toContain('[ASCII ONLY]');
       expect(result.errorLine).toBe(source.includes('\n') ? 2 : 1);
@@ -92,7 +93,7 @@ describe('compiler diagnostics and preset smoke tests', () => {
   });
   it('rejects infinite loops without hanging', () => {
     expect(compiler.compile('while(true){}').error).toBe('[BUDGET] 循环迭代次数超出上限');
-    expect(compiler.compile('p.damp(0);\n// \u4e2d').error).toBe('[ASCII ONLY] 第 2 行包含非英文字符 / 规则代码与参数名请保持纯英文');
+    expect(compiler.compile('p.damp(0);\nconst \u4e2d = 1;').error).toBe('[ASCII ONLY] 第 2 行包含非英文字符 / 规则代码与参数名请保持纯英文');
   });
   it('registers the active DSL compiler', () => {
     const registry = createDefaultCompilerRegistry();
@@ -102,10 +103,15 @@ describe('compiler diagnostics and preset smoke tests', () => {
   for (const dim of [2, 3] as const) {
     it.each(PRESETS)(`runs $id for 20 finite steps in ${dim}D`, preset => {
       for (const r of preset.rules) {
-        expect(r.code).toMatch(/^[\x00-\x7F]+$/);
+        expect(stripRuleComments(r.code, r.language)).toMatch(/^[\x00-\x7F]+$/);
         expect(r.id).toMatch(/^[\x00-\x7F]+$/);
         expect(r.name).toMatch(/[\u4e00-\u9fff]/u);
-        expect(createDefaultCompilerRegistry().compile(r.language, r.code).ok).toBe(true);
+        const result = createDefaultCompilerRegistry().compile(r.language, r.code);
+        expect(result.ok, result.error).toBe(true);
+        for (const param of result.params) {
+          expect(param.comment).toMatch(/[\u4e00-\u9fff]/u);
+          expect(param.comment).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/u);
+        }
       }
       expect(preset.name + preset.summary).not.toMatch(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]|\.$/);
       const w = new SimulationWorld({ ...preset.config, dim });
@@ -310,8 +316,8 @@ const key = 'dynamic'; param(key, 6);
     expect(compiler.compile("\nparam('bad-key', 1)").errorLine).toBe(2);
     const result = compiler.compile('throw new Error("bad\\u00b7text\\u2022end\\u3002.")');
     expect(result.error).not.toMatch(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]|\.$/);
-    expect(compiler.compile('// ok\r// \u4e2d').errorLine).toBe(2);
-    expect(compiler.compile('// ok\r\n// \u4e2d').errorLine).toBe(2);
+    expect(compiler.compile('// ok\rconst \u4e2d = 1;').errorLine).toBe(2);
+    expect(compiler.compile('// ok\r\nconst \u4e2d = 1;').errorLine).toBe(2);
   });
   it('supports language-agnostic compiler plugins', () => {
     const registry = new RuleCompilerRegistry();
@@ -481,5 +487,3 @@ describe('emergence metrics and instance colors', () => {
     expect(computeEmergenceMetrics(store, grid, 60)).toEqual({ polarization: 0, meanSpeed: 0, avgNeighbors: 0, clusterIndex: 0 });
   });
 });
-
-

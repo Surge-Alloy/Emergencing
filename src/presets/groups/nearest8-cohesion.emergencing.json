@@ -23,7 +23,7 @@
     {
       "id": "nearest8",
       "name": "八邻域中心聚合 [全部]",
-      "code": "const radius = param('radius', 100, 20, 200, 1);\nconst cohesion = param('cohesion', 1.2, 0, 5, 0.05);\nconst comfort = param('comfort', 16, 4, 40, 1);\nconst core = param('core', 180, 0, 600, 5);\nconst nb = ctx.nearest(8, radius);\nif (nb.count > 0) {\n  p.steerToward(nb.meanPos(), cohesion, 65);\n  p.addAccelVec(nb.separationVec(comfort), core);\n}\np.damp(0.12);",
+      "code": "const radius = param('radius', 100, 20, 200, 1); // 最近八个邻居的搜索半径\nconst cohesion = param('cohesion', 1.2, 0, 5, 0.05); // 向邻居质心靠拢的强度\nconst comfort = param('comfort', 16, 4, 40, 1); // 触发软核排斥的距离\nconst core = param('core', 180, 0, 600, 5); // 软核排斥强度\nconst nb = ctx.nearest(8, radius);\nif (nb.count > 0) {\n  p.steerToward(nb.meanPos(), cohesion, 65);\n  p.addAccelVec(nb.separationVec(comfort), core);\n}\np.damp(0.12);",
       "enabled": true,
       "language": "js",
       "paramValues": {},

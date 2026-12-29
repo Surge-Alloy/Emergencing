@@ -1,4 +1,4 @@
-import { javascriptLanguage } from '@codemirror/lang-javascript';
+import { extractLineComments, validateRuleSource, parseJsSource } from './sourceValidation';
 import { ParticleStore } from '../engine/particleStore';
 import { SpatialHashGrid } from '../engine/spatialGrid';
 import { VecPool } from '../engine/vecPool';
@@ -35,28 +35,33 @@ const ruleMath = Object.freeze(Object.create(null, Object.getOwnPropertyDescript
 export class JsRuleCompiler implements RuleCompilerPlugin {
   readonly language = 'js' as const;
   compile(source: string): RuleCompileResult {
-    let line = 1;
-    for (let i = 0; i < source.length; i++) {
-      if (source.charCodeAt(i) > 127) return { ok: false, params: [],
-        error: '[ASCII ONLY] 第 ' + line + ' 行包含非英文字符 / 规则代码与参数名请保持纯英文', errorLine: line };
-      if (source[i] === '\n' || (source[i] === '\r' && source[i + 1] !== '\n')) line++;
-    }
+    const tree = parseJsSource(source);
+    const valid = validateRuleSource(source, 'js', tree);
+    if (!valid.ok) return { ok: false, params: [], errorLine: valid.line,
+      error: valid.reason === 'non-ascii-code'
+        ? '[ASCII ONLY] 第 ' + valid.line + ' 行包含非英文字符 / 规则代码与参数名请保持纯英文'
+        : '[JS 语法错误] 第 ' + valid.line + ' 行: 注释包含禁用标点或控制字符' };
     const specs = new Map<string, RuleParamSpec>();
+    const comments = new Map<string, string>();
     let errorLine: number | undefined;
     const collect: ParamFn = (key, def, min, max, step) => {
       const spec = validateParam(key, def, min, max, step);
-      if (!specs.has(key)) specs.set(key, spec);
+      if (!specs.has(key)) {
+        const comment = comments.get(key);
+        specs.set(key, comment ? { ...spec, comment } : spec);
+      }
       return def;
     };
     try {
-      const tree = javascriptLanguage.parser.parse(source);
+      const { findParamComment } = extractLineComments(source, 'js', tree);
+      const lineAt = (offset: number) => source.slice(0, offset).split(/\r\n?|\n/).length;
       const edits: { at: number; text: string }[] = [];
       // CodeMirror's JS tokenizer/parser handles comments, strings, regex literals,
       // template interpolations, nested statements, and all three for variants.
       tree.iterate({ enter(node) {
         const text = source.slice(node.from, node.to);
         const fail = (message: string): never => {
-          errorLine = source.slice(0, node.from).split(/\r\n?|\n/).length;
+          errorLine = lineAt(node.from);
           throw new Error(message);
         };
         if (node.type.isError) fail('[SYNTAX] JavaScript 语法无效');
@@ -80,12 +85,18 @@ export class JsRuleCompiler implements RuleCompilerPlugin {
           const args = node.node.getChild('ArgList');
           const values: { name: string; text: string }[] = [];
           for (let child = args?.firstChild; child; child = child.nextSibling) {
-            if (!['(', ')', ','].includes(child.name)) values.push({ name: child.name, text: source.slice(child.from, child.to) });
+            if (!['(', ')', ',', 'LineComment', 'BlockComment'].includes(child.name)) values.push({ name: child.name, text: source.slice(child.from, child.to) });
           }
           if (values[0]?.name === 'String') {
             // Only a parser-confirmed single literal is evaluated, never an expression.
             const key: string = new Function('"use strict"; return (' + values[0].text + ')')();
             if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) fail('[PARAM] 参数名必须是 ASCII 标识符');
+            const comment = findParamComment(lineAt(node.from), lineAt(node.to));
+            if (comment && !comments.has(key)) {
+              comments.set(key, comment);
+              const previous = specs.get(key);
+              if (previous) previous.comment = comment;
+            }
             const numbers = values.slice(1).map(v => v.text.replace(/\s/g, ''));
             if (numbers.length >= 1 && numbers.length <= 4 && numbers.every(n => numberLiteral.test(n))) {
               collect(key, Number(numbers[0]), numbers[1] === undefined ? undefined : Number(numbers[1]),
@@ -123,6 +134,3 @@ export class JsRuleCompiler implements RuleCompilerPlugin {
     }
   }
 }
-
-
-

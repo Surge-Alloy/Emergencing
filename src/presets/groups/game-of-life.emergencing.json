@@ -41,7 +41,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "// Stationary lattice cells: 2D Conway B3/S23 (8 neighbors) | 3D Life B5/S45 (26 neighbors)\nconst is3D = ctx.dim === 3;\nconst nb = ctx.within(ctx.gridPitch * 1.8, 32);\nlet liveNeighbors = 0;\nfor (let i = 0; i < nb.count; i++) {\n  if (nb.mem(i, 0) > 0.5) liveNeighbors++;\n}\nconst alive = p.getMem(0) > 0.5;\nlet nextAlive = false;\nif (!is3D) {\n  const sMin = param('survive_min_2d', 2, 0, 8, 1);\n  const sMax = param('survive_max_2d', 3, 0, 8, 1);\n  const birth = param('birth_2d', 3, 0, 8, 1);\n  nextAlive = alive ? (liveNeighbors >= sMin && liveNeighbors <= sMax) : (liveNeighbors === birth);\n} else {\n  const sMin3 = param('survive_min_3d', 4, 0, 26, 1);\n  const sMax3 = param('survive_max_3d', 5, 0, 26, 1);\n  const bMin3 = param('birth_min_3d', 5, 0, 26, 1);\n  const bMax3 = param('birth_max_3d', 5, 0, 26, 1);\n  nextAlive = alive ? (liveNeighbors >= sMin3 && liveNeighbors <= sMax3) : (liveNeighbors >= bMin3 && liveNeighbors <= bMax3);\n}\np.setMem(0, nextAlive ? 1 : 0);\np.setMem(1, nextAlive ? Math.min(p.getMem(1) + 1, 24) : 0);\np.setMem(2, liveNeighbors);",
+      "code": "// Stationary lattice cells: 2D Conway B3/S23 (8 neighbors) | 3D Life B5/S45 (26 neighbors)\nconst is3D = ctx.dim === 3;\nconst nb = ctx.within(ctx.gridPitch * 1.8, 32);\nlet liveNeighbors = 0;\nfor (let i = 0; i < nb.count; i++) {\n  if (nb.mem(i, 0) > 0.5) liveNeighbors++;\n}\nconst alive = p.getMem(0) > 0.5;\nlet nextAlive = false;\nif (!is3D) {\n  const sMin = param('survive_min_2d', 2, 0, 8, 1); // 2D 存活所需的最少活邻居数\n  const sMax = param('survive_max_2d', 3, 0, 8, 1); // 2D 存活允许的最多活邻居数\n  const birth = param('birth_2d', 3, 0, 8, 1); // 2D 新生所需的确切活邻居数\n  nextAlive = alive ? (liveNeighbors >= sMin && liveNeighbors <= sMax) : (liveNeighbors === birth);\n} else {\n  const sMin3 = param('survive_min_3d', 4, 0, 26, 1); // 3D 存活所需的最少活邻居数\n  const sMax3 = param('survive_max_3d', 5, 0, 26, 1); // 3D 存活允许的最多活邻居数\n  const bMin3 = param('birth_min_3d', 5, 0, 26, 1); // 3D 新生所需的最少活邻居数\n  const bMax3 = param('birth_max_3d', 5, 0, 26, 1); // 3D 新生允许的最多活邻居数\n  nextAlive = alive ? (liveNeighbors >= sMin3 && liveNeighbors <= sMax3) : (liveNeighbors >= bMin3 && liveNeighbors <= bMax3);\n}\np.setMem(0, nextAlive ? 1 : 0);\np.setMem(1, nextAlive ? Math.min(p.getMem(1) + 1, 24) : 0);\np.setMem(2, liveNeighbors);",
       "paramValues": {}
     },
     {
@@ -56,7 +56,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "// Live cells glow emerald (newborn) -> cyan -> gold (elder); dead cells dim and shrink\nconst alive = p.getMem(0) > 0.5;\nif (alive) {\n  const age = Math.min(1, p.getMem(1) / param('elder_age', 14, 2, 40, 1));\n  p.setRgb(35 + 220 * age, 235 - 40 * age, 165 - 105 * age);\n  p.setScale(ctx.dim === 3 ? 1.15 : 0.92);\n} else {\n  p.setRgb(16, 24, 38);\n  p.setScale(ctx.dim === 3 ? 0.14 : 0.34);\n}",
+      "code": "// Live cells glow emerald (newborn) -> cyan -> gold (elder); dead cells dim and shrink\nconst alive = p.getMem(0) > 0.5;\nif (alive) {\n  const ticks = p.getMem(1);\n  const elderAge = param('elder_age', 14, 2, 40, 1); // 颜色渐变至金色所需的存活步数\n  const age = Math.min(1, ticks / elderAge);\n  p.setRgb(35 + 220 * age, 235 - 40 * age, 165 - 105 * age);\n  p.setScale(ctx.dim === 3 ? 1.15 : 0.92);\n} else {\n  p.setRgb(16, 24, 38);\n  p.setScale(ctx.dim === 3 ? 0.14 : 0.34);\n}",
       "paramValues": {}
     }
   ]

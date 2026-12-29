@@ -1,5 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RuleKind, RuleSpec, WorldConfig } from './engine/types';
+import { DEFAULT_WORLD_CONFIG } from './engine/world';
+import { cohesion, rainbow, type DslDraft } from './rules/dslExamples';
+import { DslGuideModal } from './components/DslGuideModal';
+import { DslIdeModal, type IdeTarget } from './components/DslIdeModal';
 import { SimClient } from './worker/simClient';
 import { GroupPanel } from './components/GroupPanel';
 import { serializeRuleGroupFile, type RuleGroupFile } from './presets/ruleGroupFile';
@@ -15,10 +19,15 @@ import {
   PERF_TRUST_STORAGE_KEY,
   probeCurrentDevice,
 } from './components/DevicePerformanceGuard';
-import { defaultWorkspace, randomSubset, readWorkspace, WORKSPACE_KEY } from './workspace';
+import { defaultWorkspace, newRuleId, supportsWebGpu, randomSubset, readWorkspace, WORKSPACE_KEY } from './workspace';
 
 const IGPU_DISMISSED = 'emergencing:igpu-tip-dismissed';
 const ENTRY_TIP_DISMISSED = 'emergencing:entry-tip-dismissed';
+
+function dslRule(id: string, draft: DslDraft, count: number): RuleSpec {
+  return { ...draft, id, enabled: true, language: 'dsl', paramValues: {},
+    scope: { mode: 'all', groupsMask: 255, rangeStart: 0, rangeEnd: Math.max(0, count - 1) } };
+}
 
 export default function App() {
   const [igpuDismissed, setIgpuDismissed] = useState(() => {
@@ -36,6 +45,9 @@ export default function App() {
     overloadAlert: null, overloadProtectionEnabled: true,
     config: initial.config, rules: initial.rules, playing: !perfCheck.lowPerformance, snapshot: null, paramSpecs: {}, gpu: null,
   });
+  const [ide, setIde] = useState<IdeTarget | null>(null);
+  const [guide, setGuide] = useState(false);
+  const sceneCounter = useRef(0);
   const [storageWarning, setStorageWarning] = useState('');
   const clientRef = useRef<SimClient | null>(null);
   const startPausedRef = useRef(perfCheck.lowPerformance);
@@ -58,12 +70,65 @@ export default function App() {
     catch { setStorageWarning('[本地存储不可用] 当前会话未持久化但可正常运行'); }
   }, [serialized]);
 
-  const run = (action: (client: SimClient) => void) => {
+  const run = useCallback((action: (client: SimClient) => void) => {
     const client = clientRef.current;
     if (!client) return;
     action(client);
     setState(client.getState());
-  };
+  }, []);
+
+  const createNewScene = useCallback(() => {
+    const count = state.config.count > 0 ? state.config.count : 1600;
+    const stamp = Date.now().toString(36);
+    let id: string, name: string;
+    do {
+      const n = ++sceneCounter.current;
+      id = `custom-scene-${stamp}-${n}`;
+      name = `新建场景 #${n}`;
+    } while (customPresets.some(item => item.id === id || item.name === name));
+    const newPreset: RuleGroupFile = {
+      schemaVersion: 1, id, name, summary: '自定义实验场景 / 纯 DSL 运动与颜色起步模板',
+      config: {
+        ...DEFAULT_WORLD_CONFIG, dim: state.config.dim, count,
+        computeBackend: state.snapshot?.activeBackend === 'webgpu' ||
+          (state.config.computeBackend !== 'cpu' && supportsWebGpu()) ? 'webgpu' : 'auto',
+        renderStyle: 'glow', colorMode: 'rule', boundary: 'wrap', spawnLayout: 'random', ticksPerSecond: 60,
+        groups: [{ name: 'G0 主群', color: '#38bdf8', ratio: 100 }],
+      },
+      rules: [dslRule('starter-motion', cohesion, count), dslRule('starter-color', rainbow, count)],
+    };
+    setGuide(false);
+    setIde(null);
+    setCustomPresets(presets => [...presets, newPreset]);
+    setPresetId(id);
+    setWorkspaceEpoch(epoch => epoch + 1);
+    run(client => {
+      client.loadPreset(newPreset);
+      client.setPlaying(!perfCheck.lowPerformance);
+    });
+  }, [customPresets, perfCheck.lowPerformance, run, state.config.count, state.config.dim,
+    state.config.computeBackend, state.snapshot?.activeBackend]);
+
+  useEffect(() => {
+    function keydown(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        event.stopPropagation();
+        createNewScene();
+      }
+    }
+    window.addEventListener('keydown', keydown, { capture: true });
+    return () => window.removeEventListener('keydown', keydown, true);
+  }, [createNewScene]);
+
+  const applyDsl = (id: string, draft: DslDraft) => run(client => {
+    const { rules, config } = client.getState();
+    const existing = rules.find(rule => rule.id === id);
+    client.setRules(existing ? rules.map(rule => rule === existing ? { ...rule, ...draft, language: 'dsl' } : rule)
+      : [...rules, dslRule(id, draft, config.count)]);
+    if (draft.kind === 'color' && config.colorMode !== 'rule') client.setConfig({ colorMode: 'rule' });
+  });
+
   const onConfig = (patch: Partial<WorldConfig>) => run(client => {
     client.setConfig(patch);
     if (patch.count !== undefined) {
@@ -98,9 +163,7 @@ export default function App() {
   const onAddRule = (kind: RuleKind = 'motion') => run(client => {
     const rules = client.getState().rules;
     const useDsl = rules.length > 0 && rules.every(r => r.language === 'dsl');
-    const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    client.setRules([...rules, { id: `custom-${id}`, name: kind === 'color' ? '自定义颜色规则' : '自定义运动规则', enabled: true, kind,
+    client.setRules([...rules, { id: newRuleId(), name: kind === 'color' ? '自定义颜色规则' : '自定义运动规则', enabled: true, kind,
       language: useDsl ? 'dsl' : 'js', scope: { mode: 'all', groupsMask: 255, rangeStart: 0, rangeEnd: Math.max(0, state.config.count - 1) },
       code: kind === 'color' ? (useDsl ? NEW_DSL_COLOR_RULE_CODE : NEW_COLOR_RULE_CODE) : (useDsl ? NEW_DSL_RULE_CODE : NEW_RULE_CODE), paramValues: {} }]);
     if (kind === 'color') client.setConfig({ colorMode: 'rule' });
@@ -142,6 +205,7 @@ export default function App() {
   return <main className="laboratory">
     {perfCheck.lowPerformance && <DevicePerformanceGuard reasons={perfCheck.reasons} onTrust={onTrustDevice} onExit={onExitDevice} />}
     <TopBar config={state.config} playing={state.playing} snapshot={state.snapshot} presetId={presetId} onConfig={onConfig}
+      onNewScene={createNewScene} onOpenDslGuide={() => setGuide(true)} onOpenDslIde={() => setIde({})}
       onTogglePlaying={() => run(client => client.togglePlaying())} onStep={() => run(client => client.stepOnce())}
       onReset={() => run(client => client.reset())} onPreset={onPreset} onResetDefault={resetDefault} customPresets={customPresets} onImport={onImport} onExport={onExport} />
     <section className="simulation-area" aria-label="粒子涌现分析器">
@@ -183,10 +247,14 @@ export default function App() {
     <div className="right-sidebar"><GroupPanel groups={state.config.groups} count={state.config.count} onChange={groups => onConfig({ groups })} />
     <RuleWorkbench groups={state.config.groups} key={workspaceEpoch} rules={state.rules} count={state.config.count}
       selectedCount={state.snapshot?.selectedCount ?? 0} diagnostics={state.snapshot?.diagnostics ?? {}} paramSpecs={state.paramSpecs}
+      onOpenDslIde={(ruleId, draftCode) => setIde({ ruleId, draftCode })}
       onChangeRule={onChangeRule} onAddRule={onAddRule}
       onDeleteRule={id => run(client => client.setRules(client.getState().rules.filter(rule => rule.id !== id)))}
       onUpdateParams={(id, values) => run(client => client.updateRuleParams(id, values))}
       onRandomSelection={() => run(client => client.selectParticles(randomSubset(client.getState().config.count)))}
       onClearSelection={() => run(client => client.clearSelection())} /></div>
+    {guide && <DslGuideModal onClose={() => setGuide(false)}
+      onOpenExample={example => { setGuide(false); setIde({ example }); }} />}
+    {ide && <DslIdeModal {...ide} rules={state.rules} onClose={() => setIde(null)} onApply={applyDsl} />}
   </main>;
 }

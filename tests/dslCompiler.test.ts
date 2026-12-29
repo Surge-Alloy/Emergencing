@@ -358,7 +358,7 @@ describe('DSL synchronous multi-pass simulations and mixed stacks', () => {
 
 describe('DSL diagnostics and dry-run budgets', () => {
   it.each([
-    ['# ok\n# \u4e2d',2,'[ASCII ONLY]'], ['# ok\r# \u4e2d',2,'[ASCII ONLY]'],
+    ['# ok\nlet \u4e2d = 1',2,'[ASCII ONLY]'], ['# ok\rlet \u4e2d = 1',2,'[ASCII ONLY]'],
     ['let a=1\nlet = 2',2,'[DSL 语法错误]'], ['# ok\nlet a=pos+5',2,'[DSL 类型错误]'],
     ['# ok\naccel+=3',2,'[DSL 类型错误]'], ['# ok\npos=vec(1,2)',2,'[DSL 类型错误]'],
     ['# ok\nlet a=missing',2,'[DSL 名称错误]'], ['# ok\nfor i in 0 .. 100000 {}',2,'[BUDGET]'],
@@ -376,7 +376,7 @@ describe('DSL diagnostics and dry-run budgets', () => {
     expect(r.error).toMatch(/[\u4e00-\u9fff]/);expect(r.error).not.toMatch(/[\u00b7\u2022\u2219\u30fb\u2027\u3002]|\.\s*$/);
   });
   it('uses the exact ASCII diagnostic before parsing', () => {
-    expect(compiler.compile('let ?\n# \u4e2d')).toEqual({ok:false,params:[],errorLine:2,error:'[ASCII ONLY] 第 2 行包含非英文字符 / DSL 规则代码与参数名请保持纯英文'});
+    expect(compiler.compile('let ?\nlet \u4e2d = 1')).toEqual({ok:false,params:[],errorLine:2,error:'[ASCII ONLY] 第 2 行包含非英文字符 / DSL 规则代码与参数名请保持纯英文'});
   });
   it('probes both dimensions, empty queries and selected 2-particle branches', () => {
     for(const source of [

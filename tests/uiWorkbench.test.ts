@@ -208,7 +208,7 @@ describe('workspace restoration', () => {
       (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].scope.groupsMask = 256; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].paramValues.bad = Infinity; },
       (w: ReturnType<typeof defaultWorkspace>) => { w.rules.push(structuredClone(w.rules[0])); },
-      (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].code = '// \u4e2d'; },
+      (w: ReturnType<typeof defaultWorkspace>) => { w.rules[0].code = 'const \u4e2d = 1;'; },
     ];
     for (const corrupt of corruptions) { const value = defaultWorkspace(); corrupt(value); expect(parseWorkspace(JSON.stringify(value))).toBeNull(); }
   });

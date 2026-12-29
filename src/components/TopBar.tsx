@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MAX_PARTICLES, type FrameSnapshot, type WorldConfig } from '../engine/types';
 import { parseRuleGroupFile, type RuleGroupFile } from '../presets/ruleGroupFile';
 import { formatValue } from '../format';
@@ -7,6 +7,9 @@ import { PRESETS } from '../presets/presets';
 export interface TopBarProps {
   config: WorldConfig;
   customPresets?: RuleGroupFile[];
+  onNewScene?: () => void;
+  onOpenDslIde?: () => void;
+  onOpenDslGuide?: () => void;
   onImport?: (file: RuleGroupFile) => void;
   onExport?: () => void;
   playing: boolean;
@@ -20,13 +23,25 @@ export interface TopBarProps {
   onResetDefault: () => void;
 }
 export function TopBar({ config, playing, snapshot, presetId, onConfig, onTogglePlaying,
-  onStep, onReset, onPreset, onResetDefault, customPresets = [], onImport, onExport }: TopBarProps) {
+  onStep, onReset, onPreset, onResetDefault, customPresets = [], onImport, onExport, onNewScene, onOpenDslIde, onOpenDslGuide }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [fileWarning, setFileWarning] = useState('');
+  const [countInput, setCountInput] = useState(String(config.count));
+  useEffect(() => setCountInput(String(config.count)), [config.count]);
+  function commitCustomCount() {
+    const parsed = Number(countInput.trim());
+    if (!countInput.trim() || !Number.isFinite(parsed)) {
+      setCountInput(String(config.count));
+      return;
+    }
+    const next = Math.max(1, Math.min(MAX_PARTICLES, Math.round(parsed)));
+    setCountInput(String(next));
+    if (next !== config.count) onConfig({ count: next });
+  }
   const presets = [...PRESETS, ...customPresets];
   const isDslPreset = (item: (typeof presets)[number]) => item.rules.length > 0 && item.rules.every(r => r.language === 'dsl');
-  const dslPresets = presets.filter(isDslPreset);
-  const otherPresets = presets.filter(item => !isDslPreset(item));
+  const dslPresets = PRESETS.filter(isDslPreset);
+  const otherPresets = PRESETS.filter(item => !isDslPreset(item));
   const importFile = async (file: File | undefined) => {
     if (!file) return;
     try {
@@ -60,6 +75,17 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
           onChange={event => onConfig({ count: Number(event.target.value) })}>
           {counts.map(count => <option key={count} value={count}>{count}</option>)}
         </select></label>
+        <div className="button-group">
+          <input type="number" className="custom-count-input" aria-label="自定义粒子数量"
+            title="自定义粒子数 (1 ~ 65536) 回车或失焦生效" min={1} max={MAX_PARTICLES} step={1} value={countInput}
+            onChange={event => setCountInput(event.target.value)} onBlur={commitCustomCount}
+            onKeyDown={event => {
+              if (event.key === 'Enter') commitCustomCount();
+              if (event.key === 'Escape') setCountInput(String(config.count));
+            }} />
+          {countInput.trim() !== String(config.count) && <button type="button"
+            onMouseDown={event => event.preventDefault()} onClick={commitCustomCount}>[设定]</button>}
+        </div>
         <div className="button-group" aria-label="边界模式">{(['wrap', 'bounce'] as const).map(boundary =>
           <button key={boundary} aria-pressed={config.boundary === boundary} onClick={() => onConfig({ boundary })}>{boundary === 'wrap' ? '[环面穿越]' : '[弹性边界]'}</button>)}</div>
         <div className="button-group" aria-label="着色模式">{(['group', 'speed', 'density', 'rule'] as const).map(colorMode =>
@@ -75,7 +101,11 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
           <optgroup label="JS / 混合规则群">
             {otherPresets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </optgroup>
+          {customPresets.length > 0 && <optgroup label="自定义 / 导入方案">
+            {customPresets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </optgroup>}
         </select></label>
+        <button type="button" className="new-scene-btn" aria-label="新建场景方案" title="开启全新场景方案 (Ctrl+N)" onClick={onNewScene}>[+ 新建场景]</button>
         <label className="inline-label">计算 <select aria-label="计算后端" value={config.computeBackend ?? 'auto'}
           onChange={event => onConfig({ computeBackend: event.target.value as WorldConfig['computeBackend'] })}>
           <option value="auto">自动</option><option value="webgpu">WebGPU</option><option value="cpu">CPU</option>
@@ -91,6 +121,10 @@ export function TopBar({ config, playing, snapshot, presetId, onConfig, onToggle
         <button onClick={() => { try { onExport?.(); setFileWarning(''); } catch { setFileWarning('[导出失败] 请检查规则配置与浏览器下载权限'); } }}>[导出规则群]</button>
         <button onClick={onResetDefault}>[恢复默认]</button>
       </div>
+    </div>
+    <div className="top-right-tools">
+      <button type="button" onClick={onOpenDslIde}>[DSL IDE]</button>
+      <button type="button" className="primary dsl-guide-btn" aria-haspopup="dialog" onClick={onOpenDslGuide}>[DSL 使用指南]</button>
     </div>
     {fileWarning && <div className="file-warning" role="alert">{fileWarning}</div>}
     <output className="telemetry" aria-label="实时状态">

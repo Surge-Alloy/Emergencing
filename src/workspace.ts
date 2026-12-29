@@ -20,6 +20,12 @@ export function defaultWorkspace(): Workspace {
     bounds: { ...DEFAULT_WORLD_CONFIG.bounds, ...preset.config.bounds }, groups: (preset.config.groups ?? DEFAULT_WORLD_CONFIG.groups).map(g => ({ ...g })) },
   customPresets: [], rules: preset.rules.map(rule => ({ ...rule, scope: { ...rule.scope }, paramValues: { ...rule.paramValues } })) };
 }
+export function newRuleId(): string {
+  const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `custom-${id}`;
+}
+
 export function sanitizeRuleName(value: string): string {
   return value.replace(/[\x00-\x1F\x7F\u00B7\u2022\u2219\u30FB\u2027\u3002]/gu, '')
     .slice(0, 100).replace(/\.[.\s]*$/u, '');

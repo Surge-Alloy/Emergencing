@@ -1,3 +1,4 @@
+import { validateRuleSource } from '../rules/sourceValidation';
 import { DEFAULT_BACKEND_OPTIONS, MAX_PARTICLES, type RuleSpec, type WorldConfig } from '../engine/types';
 import { validGroups } from '../engine/groups';
 
@@ -12,7 +13,7 @@ export interface RuleGroupFile {
 export const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const integer = (value: unknown): value is number => finite(value) && Number.isInteger(value) && value >= 0;
-const member = (value: unknown, options: string[]): boolean => typeof value === 'string' && options.includes(value);
+const member = <T extends string>(value: unknown, options: T[]): value is T => typeof value === 'string' && options.some(option => option === value);
 const ascii = (value: unknown): value is string => typeof value === 'string' && /^[\x00-\x7F]+$/.test(value);
 export const cleanName = (value: unknown, limit = 100): value is string => typeof value === 'string' && value.length <= limit &&
   !/[\x00-\x1F\x7F\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/u.test(value);
@@ -46,8 +47,9 @@ export function validRules(value: unknown, count = MAX_PARTICLES): value is Rule
   if (!Array.isArray(value)) return false;
   const ids = new Set<string>();
   for (const rule of value) {
-    if (!record(rule) || !safeId(rule.id) || ids.has(rule.id) || !cleanName(rule.name) || !ascii(rule.code) ||
+    if (!record(rule) || !safeId(rule.id) || ids.has(rule.id) || !cleanName(rule.name) ||
       typeof rule.enabled !== 'boolean' || !member(rule.language, ['js', 'dsl']) ||
+      typeof rule.code !== 'string' || !rule.code.length || !validateRuleSource(rule.code, rule.language).ok ||
       rule.kind !== undefined && !member(rule.kind, ['motion', 'color']) || !record(rule.scope) || !record(rule.paramValues)) return false;
     ids.add(rule.id);
     const scope = rule.scope;

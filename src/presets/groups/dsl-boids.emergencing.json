@@ -35,7 +35,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "# Native vector separation\nparam radius = 22 [6 .. 60 : 1]\nparam gain = 155 [0 .. 400 : 5]\nlet nb = within(radius, 24)\nfor n in nb {\n  if n.dist > 0.001 {\n    let w = (1 - n.dist / radius) * gain / max(1, sqrt(nb.count))\n    accel -= n.dir * w\n  }\n}",
+      "code": "# Native vector separation\nparam radius = 22 [6 .. 60 : 1] # 近距离避让半径\nparam gain = 155 [0 .. 400 : 5] # 邻居间的分离强度\nlet nb = within(radius, 24)\nfor n in nb {\n  if n.dist > 0.001 {\n    let w = (1 - n.dist / radius) * gain / max(1, sqrt(nb.count))\n    accel -= n.dir * w\n  }\n}",
       "paramValues": {}
     },
     {
@@ -50,7 +50,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "# Alignment at a tunable cruise speed\nparam radius = 58 [15 .. 150 : 1]\nparam cruise = 88 [25 .. 170 : 1]\nparam gain = 3.4 [0 .. 10 : 0.1]\nlet nb = nearest(14, radius)\nif nb.count > 0 {\n  if len(nb.mean_vel) > 0.5 {\n    align(norm(nb.mean_vel) * cruise, gain, 110)\n  }\n} else if speed > 0.1 {\n  align(norm(vel) * cruise, 1.2, 45)\n}",
+      "code": "# Alignment at a tunable cruise speed\nparam radius = 58 [15 .. 150 : 1] # 速度对齐的搜索半径\nparam cruise = 88 [25 .. 170 : 1] # 群体目标巡航速率\nparam gain = 3.4 [0 .. 10 : 0.1] # 向邻居平均航向靠拢的强度\nlet nb = nearest(14, radius)\nif nb.count > 0 {\n  if len(nb.mean_vel) > 0.5 {\n    align(norm(nb.mean_vel) * cruise, gain, 110)\n  }\n} else if speed > 0.1 {\n  align(norm(vel) * cruise, 1.2, 45)\n}",
       "paramValues": {}
     },
     {
@@ -65,7 +65,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "# Cohesion in either dimension\nparam radius = 82 [20 .. 180 : 1]\nparam gain = 1.35 [0 .. 6 : 0.05]\nlet nb = nearest(14, radius)\nif nb.count > 0 {\n  steer(nb.mean_pos, gain, 62)\n}",
+      "code": "# Cohesion in either dimension\nparam radius = 82 [20 .. 180 : 1] # 凝聚时的邻居搜索半径\nparam gain = 1.35 [0 .. 6 : 0.05] # 向局部质心靠拢的强度\nlet nb = nearest(14, radius)\nif nb.count > 0 {\n  steer(nb.mean_pos, gain, 62)\n}",
       "paramValues": {}
     },
     {
@@ -80,7 +80,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "# Warm core and cool outer flock\nparam span = 260 [40 .. 600 : 5]\nlet t = clamp(dist(pos, center) / span, 0, 1)\ncolor = rgb(255 * (1 - 0.72 * t), 215 * (1 - 0.55 * t) + 125 * (1 - abs(2 * t - 1)), 85 + 170 * t)\nscale = 0.7 + 0.5 * (1 - t)",
+      "code": "# Warm core and cool outer flock\nparam span = 260 [40 .. 600 : 5] # 从群体质心到边缘色的渐变距离\nlet t = clamp(dist(pos, center) / span, 0, 1)\ncolor = rgb(255 * (1 - 0.72 * t), 215 * (1 - 0.55 * t) + 125 * (1 - abs(2 * t - 1)), 85 + 170 * t)\nscale = 0.7 + 0.5 * (1 - t)",
       "paramValues": {}
     }
   ]

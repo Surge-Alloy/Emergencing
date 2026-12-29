@@ -8,18 +8,21 @@ import { formatValue } from '../format';
 import { sanitizeRuleName } from '../workspace';
 
 export const NEW_RULE_CODE = `// Custom particle rule
+
 const gain = param('gain', 1.0, 0, 10, 0.1);
 const nb = ctx.nearest(8, 90);
 if (nb.count > 0) {
   p.steerToward(nb.meanPos(), gain);
 }`;
 export const NEW_COLOR_RULE_CODE = `// Distance from swarm center controls the display
+
 const radius = param('radius', 250, 1, 800, 1);
 const gain = param('gain', 1, 0, 2, 0.05);
 const t = Math.min(1, p.pos.sub(ctx.center).len() / radius);
 p.setRgb(255 * t * gain, 180 * (1 - t), 255 * (1 - t));
 p.setScale(0.6 + t);`;
 export const API_EXAMPLES = `// Read-only snapshot / synchronous actions
+
 const gain = param('gain', 1.0, 0, 10, 0.1);
 const nb = ctx.nearest(8, 90, ctx.ALL);
 if (nb.count > 0) p.steerToward(nb.meanPos(), gain);
@@ -40,6 +43,7 @@ p.setRgb(56, 189, 248);
 p.setHsl(200, 0.8, 0.6);
 p.setScale(1);`;
 export const NEW_DSL_RULE_CODE = `# EmergenceDSL motion rule
+
 param radius = 90 [20 .. 200 : 1]
 param gain = 1.2 [0 .. 5 : 0.05]
 let nb = nearest(8, radius)
@@ -47,11 +51,13 @@ if nb.count > 0 {
   steer(nb.mean_pos, gain, 65)
 }`;
 export const NEW_DSL_COLOR_RULE_CODE = `# EmergenceDSL RGB display rule
+
 param span = 250 [20 .. 800 : 5]
 let t = clamp(dist(pos, center) / span, 0, 1)
 color = rgb(255 * t, 185 * (1 - t), 255 * (1 - t))
 scale = 0.65 + 0.75 * t`;
 export const DSL_API_EXAMPLES = `# Read-only snapshot / synchronous vector outputs
+
 param radius = 90 [20 .. 200 : 1]
 param gain = 1.2 [0 .. 5 : 0.05]
 let nb = nearest(8, radius, ALL)
@@ -82,6 +88,7 @@ export interface RuleWorkbenchProps {
   diagnostics: Record<string, string>;
   paramSpecs: Record<string, RuleParamSpec[]>;
   onChangeRule: (id: string, patch: Partial<RuleSpec>) => void;
+  onOpenDslIde?: (ruleId: string, draftCode?: string) => void;
   onAddRule: (kind?: RuleKind) => void;
   onDeleteRule: (id: string) => void;
   onUpdateParams: (id: string, values: Record<string, number>) => void;
@@ -89,20 +96,19 @@ export interface RuleWorkbenchProps {
   onClearSelection: () => void;
 }
 
-function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDeleteRule, onUpdateParams }: {
+function RuleCard({ rule, count, groups, diagnostic, specs, onOpenDslIde, onChangeRule, onDeleteRule, onUpdateParams }: {
   rule: RuleSpec; count: number; groups: GroupSpec[]; diagnostic?: string; specs: RuleParamSpec[];
-} & Pick<RuleWorkbenchProps, 'onChangeRule' | 'onDeleteRule' | 'onUpdateParams'>) {
+} & Pick<RuleWorkbenchProps, 'onOpenDslIde' | 'onChangeRule' | 'onDeleteRule' | 'onUpdateParams'>) {
   const [draft, setDraft] = useState(rule.code);
   const [preview, setPreview] = useState<'js' | 'wgsl' | null>(null);
   const previewId = useId();
-  const showCompiled = preview !== null;
-  const compiled = useMemo(() => showCompiled && rule.language === 'dsl' ? new DslRuleCompiler().compile(draft) : null,
-    [draft, rule.language, showCompiled]);
+  const liveCompile = useMemo(() => rule.language === 'dsl' ? new DslRuleCompiler().compile(draft) : null,
+    [draft, rule.language]);
+  const compiled = preview && liveCompile;
   const draftRef = useRef(draft);
-  const lastCode = useRef(rule.code);
   useEffect(() => {
-    if (draftRef.current === lastCode.current) { draftRef.current = rule.code; setDraft(rule.code); }
-    lastCode.current = rule.code;
+    draftRef.current = rule.code;
+    setDraft(rule.code);
   }, [rule.code]);
   const change = (next: string) => { draftRef.current = next; setDraft(next); };
   const apply = () => onChangeRule(rule.id, { code: draftRef.current });
@@ -152,7 +158,14 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
           value={rule.scope.rangeEnd} onChange={event => { const end = clampId(event.target.value); scope({ rangeEnd: end, rangeStart: Math.min(end, rule.scope.rangeStart) }); }} /></label>
       </div>}
     </div>
-    <ErrorBoundary label="编辑器"><CodeEditor language={rule.language} value={draft} onChange={change} onApply={apply} /></ErrorBoundary>
+    <ErrorBoundary label="编辑器"><CodeEditor language={rule.language} value={draft}
+      errorLine={liveCompile && !liveCompile.ok ? liveCompile.errorLine : undefined} onChange={change} onApply={apply} /></ErrorBoundary>
+    {liveCompile && <div className="compile-row">
+      <span className={liveCompile.ok ? 'compile-ok' : 'compile-error'} role="status">
+        {liveCompile.ok ? `[编译通过 / ${liveCompile.params.length} 参数 / WGSL 就绪]` : `[编译未通过 / 第 ${liveCompile.errorLine} 行]`}
+      </span>
+      <button type="button" onClick={() => onOpenDslIde?.(rule.id, draft)}>[打开 DSL IDE]</button>
+    </div>}
     <button className="apply-button" onClick={apply}>[应用规则 / Ctrl+Enter]</button>
     {rule.language === 'dsl' && <div className="compiled-preview">
       <div className="button-group">
@@ -175,6 +188,7 @@ function RuleCard({ rule, count, groups, diagnostic, specs, onChangeRule, onDele
         return <div className="parameter" key={param.key}>
           <label htmlFor={`${rule.id}-${param.key}`}>[{param.key}]</label><output>{formatValue(value)}</output>
           <button aria-label={`恢复 ${param.key} 默认值`} onClick={() => onUpdateParams(rule.id, { [param.key]: param.defaultValue })}>[默认]</button>
+          {param.comment && <div className="param-comment">{param.comment}</div>}
           <input id={`${rule.id}-${param.key}`} type="range" min={param.min} max={param.max} step={param.step} value={value}
             onChange={event => onUpdateParams(rule.id, { [param.key]: Number(event.target.value) })} />
         </div>;
@@ -212,8 +226,7 @@ export function RuleWorkbench(props: RuleWorkbenchProps) {
     <div className="rule-list">
       {props.rules.length === 0 && <div className="empty-state">[暂无规则] 粒子作自由惯性运动 / 点击上方新增规则开始实验</div>}
       {props.rules.map(rule => <RuleCard key={rule.id} rule={rule} count={props.count} groups={props.groups ?? DEFAULT_GROUPS} diagnostic={props.diagnostics[rule.id]}
-        specs={props.paramSpecs[rule.id] ?? []} onChangeRule={props.onChangeRule} onDeleteRule={props.onDeleteRule} onUpdateParams={props.onUpdateParams} />)}
+        specs={props.paramSpecs[rule.id] ?? []} onOpenDslIde={props.onOpenDslIde} onChangeRule={props.onChangeRule} onDeleteRule={props.onDeleteRule} onUpdateParams={props.onUpdateParams} />)}
     </div>
   </aside>;
 }
-

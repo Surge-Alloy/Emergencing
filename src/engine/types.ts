@@ -57,6 +57,7 @@ export interface RuleScope {
 }
 
 export interface RuleParamSpec {
+  comment?: string;
   key: string;
   defaultValue: number;
   min: number;

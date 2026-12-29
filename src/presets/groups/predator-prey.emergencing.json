@@ -28,7 +28,7 @@
     {
       "id": "prey",
       "name": "结群与逃逸 [分组 G0]",
-      "code": "const flock = ctx.nearest(8, param('flock_radius', 95, 30, 180, 1), ctx.G0);\nif (flock.count > 0) {\n  p.steerToward(flock.meanPos(), 0.8, 45);\n  p.steerVelocity(flock.meanVel(), 1.8, 65);\n  p.addAccelVec(flock.separationVec(18), 180);\n}\nconst danger = ctx.nearest(4, param('fear_radius', 100, 20, 200, 1), ctx.G1);\nif (danger.count > 0) {\n  p.addAccelVec(danger.separationVec(), param('fear', 1800, 0, 5000, 25));\n  p.steerVelocity(p.pos.sub(danger.meanPos()).norm().scale(130), 2, 120);\n} else if (p.speed > 0.001) p.steerVelocity(p.vel.norm().scale(65), 0.5, 30);",
+      "code": "const flockRadius = param('flock_radius', 95, 30, 180, 1); // 猎物寻找同伴的半径\nconst flock = ctx.nearest(8, flockRadius, ctx.G0);\nif (flock.count > 0) {\n  p.steerToward(flock.meanPos(), 0.8, 45);\n  p.steerVelocity(flock.meanVel(), 1.8, 65);\n  p.addAccelVec(flock.separationVec(18), 180);\n}\nconst fearRadius = param('fear_radius', 100, 20, 200, 1); // 猎物感知捕食者的半径\nconst danger = ctx.nearest(4, fearRadius, ctx.G1);\nif (danger.count > 0) {\n  const escape = danger.separationVec();\n  const fear = param('fear', 1800, 0, 5000, 25); // 猎物躲避近距离捕食者的排斥强度\n  p.addAccelVec(escape, fear);\n  p.steerVelocity(p.pos.sub(danger.meanPos()).norm().scale(130), 2, 120);\n} else if (p.speed > 0.001) p.steerVelocity(p.vel.norm().scale(65), 0.5, 30);",
       "enabled": true,
       "language": "js",
       "paramValues": {},
@@ -43,7 +43,7 @@
     {
       "id": "predators",
       "name": "高速追猎 [分组 G1]",
-      "code": "const prey = ctx.nearest(3, param('hunt_radius', 180, 50, 300, 1), ctx.G0);\nif (prey.count > 0) {\n  const direction = prey.meanPos().sub(p.pos).norm();\n  p.steerVelocity(direction.scale(param('hunt_speed', 155, 60, 190, 1)), param('pursuit', 2.4, 0, 6, 0.1), 150);\n  p.addVel(direction.x * ctx.dt * 8, direction.y * ctx.dt * 8, direction.z * ctx.dt * 8);\n}\nconst peers = ctx.within(22, 16, ctx.G1);\np.addAccelVec(peers.separationVec(), 210);",
+      "code": "const huntRadius = param('hunt_radius', 180, 50, 300, 1); // 捕食者搜索猎物的半径\nconst prey = ctx.nearest(3, huntRadius, ctx.G0);\nif (prey.count > 0) {\n  const direction = prey.meanPos().sub(p.pos).norm();\n  const huntSpeed = param('hunt_speed', 155, 60, 190, 1); // 追逐猎物时的目标速率\n  const targetVelocity = direction.scale(huntSpeed);\n  const pursuit = param('pursuit', 2.4, 0, 6, 0.1); // 捕食者调整追击速度的强度\n  p.steerVelocity(targetVelocity, pursuit, 150);\n  p.addVel(direction.x * ctx.dt * 8, direction.y * ctx.dt * 8, direction.z * ctx.dt * 8);\n}\nconst peers = ctx.within(22, 16, ctx.G1);\np.addAccelVec(peers.separationVec(), 210);",
       "enabled": true,
       "language": "js",
       "paramValues": {},

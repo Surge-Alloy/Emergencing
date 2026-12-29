@@ -1,3 +1,4 @@
+import { stripRuleComments } from '../src/rules/sourceValidation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
@@ -58,7 +59,7 @@ describe('UI copy compliance', () => {
   });
 
   it.each(PRESETS)('keeps code and identifiers ASCII but display copy Chinese in $id', preset => {
-    for (const value of [preset.id, ...preset.rules.flatMap(r => [r.id, r.code])]) {
+    for (const value of [preset.id, ...preset.rules.flatMap(r => [r.id, stripRuleComments(r.code, r.language)])]) {
       expect(value).toMatch(/^[\x00-\x7F]+$/);
     }
     for (const value of [preset.name, preset.summary, ...preset.rules.map(r => r.name)]) {
@@ -76,11 +77,15 @@ describe('UI copy compliance', () => {
         expect(label).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/u);
       }
       for (const rule of group.rules) {
-        expect(rule.code).toMatch(/^[\x00-\x7F]+$/);
+        expect(stripRuleComments(rule.code, rule.language)).toMatch(/^[\x00-\x7F]+$/);
         expect(Object.keys(rule.paramValues).every(key => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key))).toBe(true);
         const result = createDefaultCompilerRegistry().compile(rule.language, rule.code);
         expect(result.ok, result.error).toBe(true);
-        for (const param of result.params) expect(param.key).toMatch(/^[a-zA-Z_][a-zA-Z0-9_]*$/);
+        for (const param of result.params) {
+          expect(param.key).toMatch(/^[a-zA-Z_][a-zA-Z0-9_]*$/);
+          expect(param.comment).toMatch(/[\u4e00-\u9fff]/u);
+          expect(param.comment).not.toMatch(/[\u00B7\u2022\u2219\u30FB\u2027\u3002]|\.\s*$/u);
+        }
       }
     });
 

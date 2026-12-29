@@ -43,7 +43,7 @@
         "rangeStart": 0,
         "rangeEnd": 0
       },
-      "code": "param torus_r = 115 [45 .. 220 : 5]\nparam flow_speed = 145 [40 .. 280 : 5]\nparam shell_pull = 36 [0 .. 120 : 2]\nlet px = pos.x / torus_r\nlet py = (dim == 3 ? pos.z : mem[0]) / torus_r\nlet pz = pos.y / torus_r\nlet fx = 2 * (px * pz - py)\nlet fy_plane = 2 * (py * pz + px)\nlet fz_axis = 1 + pz * pz - px * px - py * py\nlet hopf_vel = norm(vec(fx, fz_axis, fy_plane)) * flow_speed\nalign(hopf_vel, 3.0, 175)\nlet r2 = px * px + py * py + pz * pz\nlet pull = (clamp(r2, 0.25, 2.8) - r2) * shell_pull\nlet confinement = norm(vec(px, pz, py)) * pull\naccel += confinement\nif dim == 2 {\n  mem[0] += hopf_vel.z * dt\n}\nmem[1] = torus_r\nlet nb = within(12, 10)\naccel += limit(nb.separation, 1) * 32",
+      "code": "param torus_r = 115 [45 .. 220 : 5] # 环面流场的特征半径\nparam flow_speed = 145 [40 .. 280 : 5] # 沿纤维流线运动的目标速率\nparam shell_pull = 36 [0 .. 120 : 2] # 偏离球壳时的径向恢复强度\nlet px = pos.x / torus_r\nlet py = (dim == 3 ? pos.z : mem[0]) / torus_r\nlet pz = pos.y / torus_r\nlet fx = 2 * (px * pz - py)\nlet fy_plane = 2 * (py * pz + px)\nlet fz_axis = 1 + pz * pz - px * px - py * py\nlet hopf_vel = norm(vec(fx, fz_axis, fy_plane)) * flow_speed\nalign(hopf_vel, 3.0, 175)\nlet r2 = px * px + py * py + pz * pz\nlet pull = (clamp(r2, 0.25, 2.8) - r2) * shell_pull\nlet confinement = norm(vec(px, pz, py)) * pull\naccel += confinement\nif dim == 2 {\n  mem[0] += hopf_vel.z * dt\n}\nmem[1] = torus_r\nlet nb = within(12, 10)\naccel += limit(nb.separation, 1) * 32",
       "paramValues": {}
     },
     {
